@@ -42,10 +42,30 @@ so re-running never repeats a call. `pilot run` is resumable: finished questions
 - `results/pilot_examples.md`: 3 example questions per dataset with every answer, cluster, score and label
 - `results/tables/pilot_results.csv`, `pilot_crosscheck_details.csv`, `pilot_model_comparison.csv`
 
-## Model substitutions
+## Model substitutions and other demo deviations from SPEC
 
-The hosted model actually used for each slot is in `configs/default.yaml` and is shown in the UI.
-Hosted APIs don't carry every exact model from SPEC §4.2, so the closest available one is used and labeled.
+The free Groq account used for the demo hosts no Llama, Mistral, Gemma or Phi models, so the current pool
+(`configs/default.yaml`) is made of **substitutes** (labeled "(sub)" in the UI):
+
+| Slot | Hosted model | Notes |
+|---|---|---|
+| gpt_oss_120b | `groq/openai/gpt-oss-120b` | reasoning effort low |
+| qwen | `groq/qwen/qwen3.8-27b` | same family as SPEC's Qwen2.5-7B; thinking off |
+| gpt_oss_20b | `groq/openai/gpt-oss-20b` | same family as the 120B, so less diversity |
+| allam | `groq/allam-2-7b` | Llama-style 7B, stands in for the Llama/Mistral slot |
+
+`configs/openrouter_pool.yaml` holds the spec-family pool (Llama 3.1 8B, Qwen 2.5, Mistral Nemo, Gemma 3,
+Phi-4) for when OpenRouter credit is added: `--config configs/openrouter_pool.yaml`.
+
+Other deviations in the demo:
+- **4 models, k = 3 samples** (SPEC: 5 models, k = 5).
+- **Judge** = GPT-OSS 120B, which is also a pool model (no other model was available); it may favour its own answers.
+- **Equivalence rule**: `relaxed` by default (entailment in either direction and no contradiction), because SPEC's
+  strict bidirectional rule splits free-form answers that agree but where one adds detail. The pilot reports
+  CrossCheck under both rules (`configs/pilot_strict.yaml` re-groups the cached answers with the strict rule).
+- **No calibration, phi = 0, no token features**: the score ranks answers; it is not a probability.
+- NLI (DeBERTa-v3-large) runs on CPU: about 1 s per pair, so a fresh free-form question takes 30–60 s.
+  Repeat questions are instant from the cache. Set `CROSSCHECK_TORCH_THREADS` when several processes share the CPU.
 
 ## Layout
 

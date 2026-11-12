@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from .cache import get_cache
 from .config import load_config
@@ -28,7 +28,8 @@ from .signals.features import build_features
 log = logging.getLogger(__name__)
 
 
-def _generate_all(question: str, models: list[str], k: int, style: str, cfg: dict, backends: dict[str, APIBackend]):
+def _generate_all(question: str, models: list[str], k: int, style: str, cfg: dict, backends: dict[str, APIBackend],
+                  on_generation: Callable | None = None):
     gen_cfg = cfg["generation"]
     max_tokens = max_tokens_for(style)
 
@@ -42,12 +43,18 @@ def _generate_all(question: str, models: list[str], k: int, style: str, cfg: dic
     errors: dict[str, str] = {}
     with ThreadPoolExecutor(max_workers=gen_cfg.get("max_workers", 12)) as pool:
         futures = {pool.submit(job, m, i): (m, i) for m, i in jobs}
-        for fut, (m, i) in futures.items():
+        # as_completed runs in the caller's thread, so a UI callback can update the page as each answer lands
+        for fut in as_completed(futures):
+            m, i = futures[fut]
             try:
                 outputs[m][i] = fut.result()
+                if on_generation:
+                    on_generation(m, i, outputs[m][i], None)
             except Exception as err:  # noqa: BLE001
                 errors[m] = f"{type(err).__name__}: {str(err)[:300]}"
                 log.warning("generation failed for %s (output %d): %s", m, i, errors[m])
+                if on_generation:
+                    on_generation(m, i, None, errors[m])
     return outputs, errors
 
 
@@ -66,7 +73,10 @@ def _claims_for(question: str, answer: str, style: str, cfg: dict, cache) -> tup
 
 def check(question: str, models: list[str] | None = None, k: int | None = None, use_extension: bool = True,
           style: str | None = None, cfg: dict | None = None,
-          progress: Callable[[str], None] | None = None) -> dict:
+          progress: Callable[[str], None] | None = None,
+          on_generation: Callable | None = None) -> dict:
+    """`on_generation(model, output_idx, Generation | None, error | None)` fires as each answer arrives
+    (output_idx 0 = the greedy main answer, 1..k = samples)."""
     cfg = cfg or load_config()
     models = list(models or cfg["models"])
     k = cfg["generation"]["k_samples"] if k is None else k
@@ -78,7 +88,7 @@ def check(question: str, models: list[str] | None = None, k: int | None = None, 
     # 1. Generation: 1 greedy + k sampled answers per model
     say(f"Asking {len(models)} models ({k + 1} answers each)…")
     backends = {m: APIBackend(m, cfg["models"][m], cfg["generation"], cache) for m in models}
-    outputs, errors = _generate_all(question, models, k, style, cfg, backends)
+    outputs, errors = _generate_all(question, models, k, style, cfg, backends, on_generation)
     active = [m for m in models if 0 in outputs[m]]
     if not active:
         raise RuntimeError(f"Every model failed: {errors}")

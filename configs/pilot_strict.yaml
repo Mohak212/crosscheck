@@ -8,3 +8,4 @@ grouping:
 pilot:
   run_id: pilot_api_v1_strict
   compare_runs: []
+  extension: false   # selection-only re-grouping; all NLI pairs are cached from the main run

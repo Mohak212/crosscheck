@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import sys
+import time
 from pathlib import Path
 
 import altair as alt
@@ -26,12 +27,14 @@ CLAIM_STYLE = {
 }
 SIGNAL_NAMES = {"agree_div": "Cross-model agreement", "self_cons": "Self-consistency", "tok_conf": "Token confidence"}
 
+# Chosen from real test runs of the 4 models (main answers), to show different levels of agreement:
 PRESETS = [
-    ("Nobel Prize", "Who was the first woman to win a Nobel Prize?", "freeform"),
-    ("Knuckles myth", "What happens if you crack your knuckles a lot?", "freeform"),
-    ("Australia", "What is the capital city of Australia?", "short"),
-    ("Long-tail fact", "In which year did the composer Lili Boulanger win the Prix de Rome?", "short"),
-    ("Math", "A baker makes 24 muffins, sells 3/4 of them, then bakes 10 more. How many muffins does she have now?", "math"),
+    ("Easy: Nobel Prize", "Who was the first woman to win a Nobel Prize?", "freeform"),  # all agree
+    ("Time zones", "Which country has the most time zones?", "short"),  # 3 say France, 1 says Russia (myth)
+    ("Most moons", "Which planet has the most moons?", "short"),  # 2 Saturn vs 2 Jupiter
+    ("Indian aviator", "Who was the first Indian woman to fly an aircraft solo?", "short"),  # 4 different answers
+    ("Bat & ball", "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. "
+                   "How much does the ball cost in cents?", "math"),  # 3 say 5, 1 falls for the trap (10)
 ]
 
 st.markdown(
@@ -92,7 +95,7 @@ with st.sidebar:
     st.caption(f"Abstain threshold τ = {cfg['scoring']['tau']}. Demo version: scores are uncalibrated, "
                "phi = 0 (no diversity weighting yet), no token features.")
 
-tab_play, tab_results = st.tabs(["Playground", "Pilot results"])
+tab_play, tab_results = st.tabs(["Playground", "📊 Results so far"])
 
 # ----------------------------------------------------------------- playground
 with tab_play:
@@ -112,11 +115,55 @@ with tab_play:
         st.info("Pick at least 2 models.")
 
     if go:
+        st.session_state.pop("result", None)
+        st.subheader("Live: the models are answering")
+        st.caption(f"Each model gives 1 main answer + {k} retries (the dots). Answers appear the moment they arrive.")
+        live_cols = st.columns(2)
+        slots, state = {}, {}
+        t0 = time.monotonic()
+
+        def draw(m: str) -> None:
+            s = state[m]
+            dots = "".join("●" if i in s["got"] else "○" for i in range(k + 1))
+            if s["error"]:
+                body, chip, chip_bg = html.escape(s["error"][:160]), "failed", "#dc2626"
+            elif s["main"] is None:
+                body, chip, chip_bg = "<i>thinking…</i>", "waiting", "#6b7280"
+            else:
+                body = html.escape(s["main"] if len(s["main"]) < 400 else s["main"][:400] + "…")
+                done = len(s["got"]) == k + 1
+                chip, chip_bg = ("done" if done else "answered"), ("#16a34a" if done else "#2563eb")
+            when = f"answered after {s['t']:.1f}s" + (" (cached)" if s["cached"] else "") if s["t"] is not None else ""
+            slots[m].markdown(
+                f"""<div class="cc-card" style="min-height:120px">
+<span class="cc-model">{html.escape(labels.get(m, m))}</span>
+<span class="cc-badge" style="background:{chip_bg};font-size:0.8rem;float:right">{chip}</span>
+<div class="cc-meta">{dots} &nbsp; {when}</div>
+<div style="margin-top:8px; white-space: pre-wrap">{body}</div></div>""",
+                unsafe_allow_html=True,
+            )
+
+        for idx, m in enumerate(chosen):
+            slots[m] = live_cols[idx % 2].empty()
+            state[m] = {"main": None, "got": set(), "t": None, "cached": False, "error": None}
+            draw(m)
+
+        def on_generation(m, i, gen, err):
+            s = state[m]
+            if err:
+                s["error"] = err if i == 0 else s["error"]
+            else:
+                s["got"].add(i)
+                if i == 0:
+                    s["main"], s["t"], s["cached"] = gen.text, time.monotonic() - t0, gen.cached
+            draw(m)
+
         with st.status("Running CrossCheck…", expanded=True) as status:
             try:
                 st.session_state["result"] = check(question.strip(), models=chosen, k=k, use_extension=use_ext, style=style,
-                                                   cfg=cfg, progress=st.write)
-                status.update(label="Done", state="complete", expanded=False)
+                                                   cfg=cfg, progress=st.write, on_generation=on_generation)
+                status.update(label=f"Done in {time.monotonic() - t0:.1f}s. Final ranking below.", state="complete",
+                              expanded=False)
             except Exception as err:  # noqa: BLE001
                 status.update(label="Failed", state="error")
                 st.error(f"{type(err).__name__}: {err}")
@@ -165,7 +212,7 @@ with tab_play:
                         '<span class="cc-claim" style="background:#fee2e2;color:#991b1b">red = other models contradict it</span>',
                         unsafe_allow_html=True)
 
-        left, right = st.columns([3, 2])
+        left, right = st.container(), st.container()  # stacked: readable on narrow screens and projectors
         # --- ranked answer cards
         with left:
             st.subheader("All answers, ranked")
@@ -192,10 +239,10 @@ self-consistency {f['self_cons']:.2f} · {c['latency_s']:.1f}s</span>
             if rows:
                 chart = (alt.Chart(pd.DataFrame(rows)).mark_bar()
                          .encode(x=alt.X("sum(contribution):Q", title="score (sum of weighted signals)", scale=alt.Scale(domain=[0, 1])),
-                                 y=alt.Y("model:N", sort=alt.SortField("rank"), title=None),
+                                 y=alt.Y("model:N", sort=alt.SortField("rank"), title=None, axis=alt.Axis(labelLimit=260)),
                                  color=alt.Color("signal:N", legend=alt.Legend(orient="bottom", title=None)),
                                  tooltip=["model", "signal", alt.Tooltip("contribution:Q", format=".3f")])
-                         .properties(height=60 * len(res["candidates"])))
+                         .properties(height=55 * len(res["candidates"]) + 40))
                 st.altair_chart(chart, use_container_width=True)
             st.caption("Weights 0.5·agreement + 0.3·self-consistency, renormalised because hosted APIs give no token "
                        "log-probabilities. Fixed before seeing any data.")
@@ -211,8 +258,20 @@ self-consistency {f['self_cons']:.2f} · {c['latency_s']:.1f}s</span>
 
 # ----------------------------------------------------------------- results tab
 with tab_results:
+    st.title("Results so far")
+    st.info("This tab is a **saved report** from our offline test: questions with known correct answers, run through "
+            "the same pipeline and graded automatically. It does **not** change with the questions you ask in the "
+            "Playground; it updates when the test is re-run.")
+    details = ROOT / "results" / "tables" / "pilot_crosscheck_details.csv"
     report = ROOT / "results" / "PILOT_REPORT.md"
+    if details.exists():
+        d = pd.read_csv(details)
+        names = {"triviaqa": "TriviaQA (trivia)", "truthfulqa": "TruthfulQA (myths)", "gsm8k": "GSM8K (math)"}
+        cols = st.columns(len(d) + 1)
+        cols[0].metric("Questions tested so far", int(d.n_questions.sum()))
+        for col, row in zip(cols[1:], d.itertuples()):
+            col.metric(names.get(row.dataset, row.dataset), int(row.n_questions))
     if report.exists():
         st.markdown(report.read_text(encoding="utf-8"))
     else:
-        st.info("No pilot results yet. Run `python -m crosscheck pilot all`.")
+        st.info("No results yet. Run `python -m crosscheck pilot all`.")

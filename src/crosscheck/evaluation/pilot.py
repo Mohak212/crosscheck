@@ -49,11 +49,14 @@ def _paths(cfg: dict) -> dict[str, Path]:
 
 
 def _read_records(gen_dir: Path) -> list[dict]:
-    records = []
+    by_qid: dict[str, dict] = {}  # one record per question (a resumed or parallel run may append a duplicate)
     for path in sorted(gen_dir.glob("*.jsonl")):
         with open(path, encoding="utf-8") as f:
-            records += [json.loads(line) for line in f if line.strip()]
-    return records
+            for line in f:
+                if line.strip():
+                    rec = json.loads(line)
+                    by_qid.setdefault(rec["qid"], rec)
+    return list(by_qid.values())
 
 
 # --------------------------------------------------------------------------- run
@@ -302,7 +305,7 @@ def _write_markdown(cfg, paths, main_df, extras_df, model_df, datasets, excluded
              f"`{cfg['judge']['litellm']}`.\n")
     if sum(excluded.values()):
         L.append(f"Questions excluded because a label was missing: {dict(excluded)}.\n")
-    L.append("**Caveats.** n = 30 per dataset, so confidence intervals are wide (often ±15 points); differences "
+    L.append("**Caveats.** n ≤ 30 per dataset, so confidence intervals are wide (often ±15 points); differences "
              "smaller than that are not evidence of anything. \"Best single\" is picked on the same 30 questions it is "
              "scored on, which flatters it. The score is uncalibrated: the trust score ranks answers; it is not a probability. "
              "The LLM-judge labels have not been hand-audited yet (SPEC §5 step 4).\n")
@@ -323,7 +326,7 @@ def _write_markdown(cfg, paths, main_df, extras_df, model_df, datasets, excluded
     L.append("")
 
     L.append("## CrossCheck details\n")
-    L.append("| Dataset | CrossCheck | Best single | Oracle | Oracle gap closed | MRR | AUROC (trust score) | AUROC (claim score h) | Coverage at τ | Acc. when answering | All 5 agree |")
+    L.append("| Dataset | CrossCheck | Best single | Oracle | Oracle gap closed | MRR | AUROC (trust score) | AUROC (claim score h) | Coverage at τ | Acc. when answering | All models agree |")
     L.append("|---|---|---|---|---|---|---|---|---|---|---|")
     for r in extras_df.itertuples():
         f = lambda x, pct=True: "n/a" if x is None or (isinstance(x, float) and math.isnan(x)) else (f"{100 * x:.1f}" if pct else f"{x:.2f}")
@@ -365,7 +368,8 @@ def _write_markdown(cfg, paths, main_df, extras_df, model_df, datasets, excluded
              f"vs best single (optimistic) {100 * bs.macro_acc:.1f}%.")
     us = allm.sort_values("unique_saves", ascending=False).iloc[0]
     L.append(f"- Most unique saves (only model right): {us.label} with {us.unique_saves}.")
-    L.append("- These are pilot numbers on 90 questions; they show the pipeline works end to end, not a final result.\n")
+    L.append(f"- These are pilot numbers on {int(extras_df.n_questions.sum())} questions; they show the pipeline works "
+             "end to end, not a final result.\n")
     (paths["results"] / "PILOT_REPORT.md").write_text("\n".join(L), encoding="utf-8")
 
 
