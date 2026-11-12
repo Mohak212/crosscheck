@@ -1,7 +1,16 @@
+# secrets
 .env
-data/
+
+# local / generated noise
 __pycache__/
 *.egg-info/
 .pytest_cache/
 .ruff_cache/
-results/runs/
+.claude/
+data/logs/
+data/cache/*.sqlite-wal
+data/cache/*.sqlite-shm
+
+# data/raw (sampled question ids), data/generations (all model answers), data/labels (grades) and
+# data/cache (every API / NLI call) ARE committed: they make the pilot reproducible without API calls
+# and make the demo presets answer instantly.

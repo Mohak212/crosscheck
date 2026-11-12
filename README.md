@@ -15,6 +15,20 @@ against the other models: green (supported), red (contradicted) or yellow (unver
 > diversity weighting from real phi (phi = 0 for now), the full baselines, ablations and deployment.
 > See [SPEC.md](SPEC.md) for the full plan.
 
+## Quick start (teammates)
+
+```bash
+git clone https://github.com/Mohak212/crosscheck.git
+cd crosscheck
+pip install -e ".[dev]"
+copy .env.example .env      # then paste your own free Groq key (console.groq.com/keys) after GROQ_API_KEY=
+run_app.bat                 # or: streamlit run app/ui.py   → open http://localhost:8501
+```
+
+The repo includes the pilot's model answers, grades and the response cache (`data/`), so the five preset
+questions answer instantly and `python -m crosscheck pilot report` rebuilds every result without any API calls.
+New questions need a Groq key. Python 3.11; the first start downloads ~2 GB of NLI/embedding models.
+
 ## Setup
 
 ```bash
