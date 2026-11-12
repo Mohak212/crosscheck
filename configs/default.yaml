@@ -1,0 +1,85 @@
+# CrossCheck configuration (demo version: API backend only).
+# Every hosted model below is a stand-in for the SPEC.md §4.2 model of the same family.
+# See README.md "Model substitutions" for the reasoning.
+
+seed: 42
+
+paths:
+  cache: data/cache/cache.sqlite      # all generation / NLI / judge calls, keyed by sha256(input json)
+  raw: data/raw
+  generations: data/generations
+  labels: data/labels
+  results: results
+
+# --- Model pool (live + pilot). `litellm` is the LiteLLM model string. ---
+# rpm = our own client-side request limit per model (kept below provider free-tier limits).
+models:
+  llama:
+    litellm: groq/llama-3.1-8b-instant              # SPEC: meta-llama/Llama-3.1-8B-Instruct (same model)
+    label: "Llama 3.1 8B (Groq)"
+    rpm: 25
+  qwen:
+    litellm: openrouter/qwen/qwen-2.5-72b-instruct   # SPEC: Qwen2.5-7B-Instruct (7B not hosted; same Qwen2.5 family)
+    label: "Qwen 2.5 72B (OpenRouter)"
+    rpm: 60
+  mistral:
+    litellm: openrouter/mistralai/mistral-nemo       # SPEC: Mistral-7B-Instruct-v0.3 (closest small Mistral)
+    label: "Mistral Nemo 12B (OpenRouter)"
+    rpm: 60
+  gemma:
+    litellm: openrouter/google/gemma-3-12b-it        # SPEC: gemma-2-9b-it (closest current small Gemma)
+    label: "Gemma 3 12B (OpenRouter)"
+    rpm: 60
+    no_system: true                                   # Gemma chat template has no system role
+  phi:
+    litellm: openrouter/microsoft/phi-4              # SPEC: Phi-3.5-mini-instruct (closest hosted Phi)
+    label: "Phi-4 14B (OpenRouter)"
+    rpm: 60
+
+# Fixed model priority used ONLY to break exact ties (declared up front, never tuned on labels).
+model_priority: [qwen, llama, gemma, mistral, phi]
+
+generation:
+  k_samples: 3            # SPEC uses 5; demo uses 3
+  temperature: 0.7
+  top_p: 0.95
+  request_logprobs: false # hosted APIs mostly don't return them; token features are skipped
+  timeout_s: 60
+  max_retries: 6
+  max_workers: 12
+
+# --- Semantic grouping (SPEC §6.1) ---
+grouping:
+  embed_model: BAAI/bge-base-en-v1.5
+  nli_model: MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli
+  cosine_skip_threshold: 0.5   # pairs below this are "not equivalent" without running NLI
+  entail_threshold: 0.5
+  nli_batch_size: 16
+
+# Pairwise failure correlation. Demo: phi = 0 for every pair (no calibration data yet),
+# so agree_div == agree_raw. The full project fills this from the calibration split.
+phi: zero
+
+# --- Unsupervised scorer (SPEC §7), weights fixed before seeing any data ---
+scoring:
+  weights: {agree_div: 0.5, self_cons: 0.3, tok_conf: 0.2}
+  use_token_features: false
+  tau: 0.5                # abstain if the selected answer's score < tau (score is UNCALIBRATED in the demo)
+
+# --- Claim-level extension (SPEC §11) ---
+extension:
+  decomposer: qwen
+  skip_if_tokens_leq: 5
+  support_threshold: 1.0
+  contra_threshold: 1.0
+  vote_prob_threshold: 0.5
+
+# --- LLM judge for labeling (SPEC §5). Must not be one of the pool models. ---
+judge:
+  litellm: groq/llama-3.3-70b-versatile
+  rpm: 25
+
+# --- Live demo ---
+live:
+  default_style: freeform
+  max_question_chars: 500

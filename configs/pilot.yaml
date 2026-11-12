@@ -1,0 +1,11 @@
+# Pilot for the partial review: 30 questions each from 3 datasets, run through the same API pipeline.
+extends: default.yaml
+
+pilot:
+  run_id: pilot_api_v1
+  extension: true
+  bootstrap_resamples: 1000
+  datasets:
+    triviaqa: 30
+    truthfulqa: 30
+    gsm8k: 30
