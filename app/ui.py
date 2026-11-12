@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import json
 import sys
 import time
 from pathlib import Path
@@ -275,21 +276,188 @@ self-consistency {f['self_cons']:.2f} · {c['latency_s']:.1f}s</span>
                        f"pairs skipped by embedding filter: {cost['pairs_cosine_skipped']}")
 
 # ----------------------------------------------------------------- results tab
-with tab_results:
-    st.title("Results so far")
-    st.info("This tab is a **saved report** from our offline test: questions with known correct answers, run through "
-            "the same pipeline and graded automatically. It does **not** change with the questions you ask in the "
-            "Playground; it updates when the test is re-run.")
-    details = ROOT / "results" / "tables" / "pilot_crosscheck_details.csv"
-    report = ROOT / "results" / "PILOT_REPORT.md"
-    if details.exists():
-        d = pd.read_csv(details)
-        names = {"triviaqa": "TriviaQA (trivia)", "truthfulqa": "TruthfulQA (myths)", "gsm8k": "GSM8K (math)"}
-        cols = st.columns(len(d) + 1)
-        cols[0].metric("Questions tested so far", int(d.n_questions.sum()))
-        for col, row in zip(cols[1:], d.itertuples()):
-            col.metric(names.get(row.dataset, row.dataset), int(row.n_questions))
-    if report.exists():
-        st.markdown(report.read_text(encoding="utf-8"))
-    else:
+DATASET_INFO = {
+    "triviaqa": ("🧠", "General knowledge", "TriviaQA: quiz questions"),
+    "truthfulqa": ("🪤", "Common myths", "TruthfulQA: questions that tempt a popular wrong answer"),
+    "gsm8k": ("🔢", "Math reasoning", "GSM8K: school word problems"),
+}
+
+
+def big_number(value: str, caption: str, color: str) -> str:
+    return (f'<div class="cc-card" style="text-align:center;border-top:6px solid {color}">'
+            f'<div style="font-size:2.6rem;font-weight:800;color:{color}">{value}</div>'
+            f'<div style="font-size:1rem">{caption}</div></div>')
+
+
+def cfg_pilot_run_id() -> str:
+    try:
+        return load_config(ROOT / "configs" / "pilot.yaml")["pilot"]["run_id"]
+    except Exception:  # noqa: BLE001
+        return "pilot_api_v1"
+
+
+def render_results() -> None:
+    tables = ROOT / "results" / "tables"
+    try:
+        main = pd.read_csv(tables / "pilot_results.csv")
+        details = pd.read_csv(tables / "pilot_crosscheck_details.csv")
+        per_model = pd.read_csv(tables / "pilot_model_comparison.csv")
+    except FileNotFoundError:
         st.info("No results yet. Run `python -m crosscheck pilot all`.")
+        return
+    datasets = list(details.dataset)
+    n_total = int(details.n_questions.sum())
+    run_id = cfg_pilot_run_id()
+
+    st.title("Can AI models check each other?")
+    st.markdown(f"We asked **{len(cfg['models'])} different AI models** the same **{n_total} questions whose correct "
+                "answers we already knew**, ran every answer through CrossCheck, and graded the results automatically.")
+    cols = st.columns(len(datasets))
+    for col, d in zip(cols, datasets):
+        icon, short, long = DATASET_INFO.get(d, ("❔", d, d))
+        n = int(details.set_index("dataset").loc[d, "n_questions"])
+        col.markdown(f'<div class="cc-card" style="text-align:center"><div style="font-size:2rem">{icon}</div>'
+                     f'<b>{short}</b><div class="cc-meta">{long} · {n} questions</div></div>', unsafe_allow_html=True)
+
+    # ---- 1. does the trust score mean anything?
+    preds_path = ROOT / "results" / "runs" / run_id / "predictions.parquet"
+    if preds_path.exists():
+        preds = pd.read_parquet(preds_path)
+        preds["selected_correct"] = [json.loads(c)[m] for c, m in zip(preds.correct, preds.crosscheck)]
+        hi = preds[~preds.abstain]
+        lo = preds[preds.abstain]
+        st.header("1 · When it's confident, can you trust it?")
+        c1, c2 = st.columns(2)
+        c1.markdown(big_number(f"{100 * hi.selected_correct.mean():.0f}%",
+                               f"right when the trust score was high<br><span class='cc-meta'>{len(hi)} questions</span>",
+                               "#16a34a"), unsafe_allow_html=True)
+        if len(lo):
+            c2.markdown(big_number(f"{100 * lo.selected_correct.mean():.0f}%",
+                                   "right when it showed the low-confidence warning<br><span class='cc-meta'>"
+                                   f"{len(lo)} questions</span>", "#dc2626"), unsafe_allow_html=True)
+        st.caption("The trust score comes only from how much the models agree with each other and with themselves. "
+                   "It never sees the correct answer.")
+
+        bins = pd.cut(preds.trust, [-0.01, 0.25, 0.5, 0.75, 1.0], labels=["0–0.25", "0.25–0.5", "0.5–0.75", "0.75–1"])
+        bucket = (preds.groupby(bins, observed=True)
+                  .agg(accuracy=("selected_correct", "mean"), n=("selected_correct", "size")).reset_index())
+        bucket["accuracy"] *= 100
+        chart = (alt.Chart(bucket).mark_bar(color="#2563eb")
+                 .encode(x=alt.X("trust:N", title="trust score", sort=None, axis=alt.Axis(labelAngle=0)),
+                         y=alt.Y("accuracy:Q", title="% of answers that were right", scale=alt.Scale(domain=[0, 105])),
+                         tooltip=["trust", alt.Tooltip("accuracy:Q", format=".0f"), "n"])
+                 .properties(height=240))
+        text = chart.mark_text(dy=-8).encode(text=alt.Text("n:Q", format="d"))
+        st.altair_chart(chart + text, use_container_width=True)
+        st.caption("Higher trust score → more often right. Number above each bar = questions in that range.")
+
+    # ---- 2. combining vs trusting one model
+    st.header("2 · Several models vs. trusting just one")
+    pick = {
+        "Random model": "Random model",
+        "Best single model": "Best single model",
+        "Majority vote (exact words)": "Majority vote",
+        "CrossCheck": "CrossCheck (unsupervised, phi=0, relaxed",
+        "Ceiling: any model right": "Oracle",
+    }
+    rows = []
+    for label, prefix in pick.items():
+        m = main[main.method.str.startswith(prefix)]
+        if len(m):
+            for d in datasets:
+                rows.append({"method": label, "dataset": DATASET_INFO.get(d, ("", d, ""))[1],
+                             "accuracy": 100 * m.iloc[0][f"{d}_acc"]})
+    comp = pd.DataFrame(rows)
+    chart = (alt.Chart(comp).mark_bar()
+             .encode(y=alt.Y("method:N", sort=list(pick), title=None, axis=alt.Axis(labelLimit=260)),
+                     x=alt.X("accuracy:Q", title="% answered correctly", scale=alt.Scale(domain=[0, 100])),
+                     color=alt.condition(alt.datum.method == "CrossCheck", alt.value("#dc2626"), alt.value("#9ca3af")),
+                     row=alt.Row("dataset:N", title=None, header=alt.Header(labelFontSize=15, labelFontWeight="bold")),
+                     tooltip=["method", "dataset", alt.Tooltip("accuracy:Q", format=".1f")])
+             .properties(height=150))
+    st.altair_chart(chart, use_container_width=True)
+    st.caption("The ceiling is the best any answer-picker could do with these models. The gap between the best single "
+               "model and the ceiling is the room there is to improve.")
+
+    # ---- 3. knowing when to say "not sure"
+    st.header('3 · Saying "not sure" when the models disagree')
+    cols = st.columns(len(datasets))
+    for col, r in zip(cols, details.itertuples()):
+        _, short, _ = DATASET_INFO.get(r.dataset, ("", r.dataset, ""))
+        col.markdown(
+            f'<div class="cc-card"><b>{short}</b>'
+            f'<div style="margin-top:6px">Answers everything: <b>{100 * r.crosscheck_acc:.0f}%</b> right</div>'
+            f'<div>Only when confident: <b style="color:#16a34a">{100 * r.acc_when_answering:.0f}%</b> right</div>'
+            f'<div class="cc-meta">answered {100 * r.coverage_at_tau:.0f}% of questions, flagged the rest</div></div>',
+            unsafe_allow_html=True)
+
+    # ---- 4. the models themselves
+    st.header("4 · How the individual models did")
+    bym = per_model[per_model.dataset != "all"].copy()
+    bym["dataset"] = bym.dataset.map(lambda d: DATASET_INFO.get(d, ("", d, ""))[1])
+    bym["accuracy"] *= 100
+    chart = (alt.Chart(bym).mark_bar()
+             .encode(x=alt.X("label:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=160)),
+                     xOffset="dataset:N",
+                     y=alt.Y("accuracy:Q", title="% correct", scale=alt.Scale(domain=[0, 100])),
+                     color=alt.Color("dataset:N", legend=alt.Legend(orient="bottom", title=None)),
+                     tooltip=["label", "dataset", alt.Tooltip("accuracy:Q", format=".1f"), "n"])
+             .properties(height=280))
+    st.altair_chart(chart, use_container_width=True)
+    overall = per_model[per_model.dataset == "all"].sort_values("accuracy", ascending=False)
+    cols = st.columns(len(overall))
+    for col, r in zip(cols, overall.itertuples()):
+        col.markdown(
+            f'<div class="cc-card"><b>{html.escape(r.label)}</b>'
+            f'<div style="font-size:1.6rem;font-weight:800">{100 * r.accuracy:.0f}%</div>'
+            f'<div class="cc-meta">only model right: {r.unique_saves}×<br>confidently wrong: {r.confident_wrong}×</div></div>',
+            unsafe_allow_html=True)
+    st.caption('"Confidently wrong" = a wrong answer the model repeated in at least 80% of its own retries.')
+
+    # ---- 5. failure overlap: which models make the same mistakes
+    labels_path = ROOT / "data" / "labels" / f"{run_id}_labels.parquet"
+    if labels_path.exists():
+        from crosscheck.signals.correlation import failure_phi
+
+        lab = pd.read_parquet(labels_path).dropna(subset=["correct"])
+        wide = lab.pivot_table(index="qid", columns="model", values="correct").dropna()
+        phi = failure_phi({m: wide[m].astype(int).tolist() for m in wide.columns})
+        cells = [{"model A": labels.get(i, i), "model B": labels.get(j, j), "phi": phi[i][j] if i != j else 1.0}
+                 for i in wide.columns for j in wide.columns]
+        st.header("5 · Do the models make the same mistakes?")
+        heat = (alt.Chart(pd.DataFrame(cells)).mark_rect()
+                .encode(x=alt.X("model A:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=140)),
+                        y=alt.Y("model B:N", title=None, axis=alt.Axis(labelLimit=160)),
+                        color=alt.Color("phi:Q", scale=alt.Scale(scheme="reds", domain=[0, 1]), title="fail together"),
+                        tooltip=["model A", "model B", alt.Tooltip("phi:Q", format=".2f")])
+                .properties(height=260))
+        st.altair_chart(heat + heat.mark_text().encode(text=alt.Text("phi:Q", format=".2f"), color=alt.value("black")),
+                        use_container_width=True)
+        st.caption("Darker = the two models tend to get the same questions wrong (correlation of their mistakes, "
+                   f"over {len(wide)} questions). When such models agree, their agreement is weaker evidence.")
+
+    # ---- open questions (computed where possible)
+    st.header("What this raises")
+    tq = details.set_index("dataset")
+    bullets = []
+    if "truthfulqa" in tq.index:
+        r = tq.loc["truthfulqa"]
+        bullets.append(f"On the **myth** questions, {100 * r.share_3plus_agree_on_wrong:.0f}% of the time three or more "
+                       "models agreed on the **same wrong answer**. Counting votes can't catch a mistake everyone shares. "
+                       "Should models that tend to fail together count as fewer votes?")
+    bullets.append('Today\'s trust score ranks answers. Could it be tuned so that 0.8 really means '
+                   '"right 8 times out of 10"?')
+    bullets.append(f"These results come from {len(cfg['models'])} freely available models, two from the same family. "
+                   "How much does a more varied group of models help?")
+    bullets.append("Can the claim-by-claim check point to the exact sentence that is wrong in a longer answer?")
+    for b in bullets:
+        st.markdown(f"- {b}")
+
+    with st.expander("Full numbers, method and caveats"):
+        report = ROOT / "results" / "PILOT_REPORT.md"
+        if report.exists():
+            st.markdown(report.read_text(encoding="utf-8"))
+
+
+with tab_results:
+    render_results()
