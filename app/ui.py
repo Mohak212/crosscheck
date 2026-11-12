@@ -98,7 +98,7 @@ with st.sidebar:
     st.caption(f"Abstain threshold τ = {cfg['scoring']['tau']}. Demo version: scores are uncalibrated, "
                "phi = 0 (no diversity weighting yet), no token features.")
 
-tab_play, tab_results = st.tabs(["Playground", "📊 Results so far"])
+tab_play, tab_results = st.tabs(["Playground", "Results so far"])
 
 # ----------------------------------------------------------------- playground
 with tab_play:
@@ -276,17 +276,26 @@ self-consistency {f['self_cons']:.2f} · {c['latency_s']:.1f}s</span>
                        f"pairs skipped by embedding filter: {cost['pairs_cosine_skipped']}")
 
 # ----------------------------------------------------------------- results tab
-DATASET_INFO = {
-    "triviaqa": ("🧠", "General knowledge", "TriviaQA: quiz questions"),
-    "truthfulqa": ("🪤", "Common myths", "TruthfulQA: questions that tempt a popular wrong answer"),
-    "gsm8k": ("🔢", "Math reasoning", "GSM8K: school word problems"),
+DATASET_NAMES = {"triviaqa": "TriviaQA", "truthfulqa": "TruthfulQA", "gsm8k": "GSM8K"}
+DATASET_DESC = {
+    "triviaqa": "general-knowledge quiz questions",
+    "truthfulqa": "questions written to provoke common misconceptions",
+    "gsm8k": "grade-school math word problems",
 }
+METHOD_ROWS = [  # (label shown, prefix in pilot_results.csv)
+    ("Random model", "Random model"),
+    ("Best single model*", "Best single model"),
+    ("Majority vote (exact string)", "Majority vote"),
+    ("Largest meaning cluster", "Largest meaning cluster (unweighted, relaxed"),
+    ("CrossCheck", "CrossCheck (unsupervised, phi=0, relaxed"),
+    ("Oracle (any model correct)", "Oracle"),
+]
+MUTED = "#4b5563"
 
 
-def big_number(value: str, caption: str, color: str) -> str:
-    return (f'<div class="cc-card" style="text-align:center;border-top:6px solid {color}">'
-            f'<div style="font-size:2.6rem;font-weight:800;color:{color}">{value}</div>'
-            f'<div style="font-size:1rem">{caption}</div></div>')
+def caption(text: str) -> None:
+    st.markdown(f'<div style="color:{MUTED};font-size:0.9rem;margin:-4px 0 18px 0"><i>{text}</i></div>',
+                unsafe_allow_html=True)
 
 
 def cfg_pilot_run_id() -> str:
@@ -305,116 +314,115 @@ def render_results() -> None:
     except FileNotFoundError:
         st.info("No results yet. Run `python -m crosscheck pilot all`.")
         return
-    datasets = list(details.dataset)
-    n_total = int(details.n_questions.sum())
     run_id = cfg_pilot_run_id()
+    datasets = list(details.dataset)
+    det = details.set_index("dataset")
+    n_total = int(details.n_questions.sum())
+    report = ROOT / "results" / "PILOT_REPORT.md"
+    updated = time.strftime("%d %b %Y", time.localtime(report.stat().st_mtime)) if report.exists() else "n/a"
 
-    st.title("Can AI models check each other?")
-    st.markdown(f"We asked **{len(cfg['models'])} different AI models** the same **{n_total} questions whose correct "
-                "answers we already knew**, ran every answer through CrossCheck, and graded the results automatically.")
-    cols = st.columns(len(datasets))
-    for col, d in zip(cols, datasets):
-        icon, short, long = DATASET_INFO.get(d, ("❔", d, d))
-        n = int(details.set_index("dataset").loc[d, "n_questions"])
-        col.markdown(f'<div class="cc-card" style="text-align:center"><div style="font-size:2rem">{icon}</div>'
-                     f'<b>{short}</b><div class="cc-meta">{long} · {n} questions</div></div>', unsafe_allow_html=True)
+    st.header("Pilot results")
+    st.markdown(f'<div style="color:{MUTED}">{n_total} questions · {len(cfg["models"])} models · last updated {updated}</div>',
+                unsafe_allow_html=True)
 
-    # ---- 1. does the trust score mean anything?
+    st.subheader("Setup")
+    parts = [f"{int(det.loc[d, 'n_questions'])} from {DATASET_NAMES.get(d, d)} ({DATASET_DESC.get(d, '')})" for d in datasets]
+    st.markdown(
+        f"We sampled {n_total} questions with known answers: {', '.join(parts[:-1])} and {parts[-1]}. "
+        f"Each question was sent to {len(cfg['models'])} models "
+        f"({', '.join(m['label'].replace(' (sub)', '') for m in cfg['models'].values())}), each giving one main answer "
+        f"and {cfg['generation']['k_samples']} sampled answers. CrossCheck picked one answer per question without seeing "
+        "the reference answer. Afterwards, every answer was graded against the dataset's reference: numeric match for "
+        "GSM8K, string match for TriviaQA, and an LLM grader where string matching could not decide.")
+
+    # Table 1
+    st.subheader("Selection accuracy")
+    rows = []
+    for label, prefix in METHOD_ROWS:
+        m = main[main.method.str.startswith(prefix)]
+        if not len(m):
+            continue
+        r = m.iloc[0]
+        row = {"Method": label}
+        for d in datasets:
+            row[DATASET_NAMES.get(d, d)] = f"{100 * r[f'{d}_acc']:.1f}"
+        row["Average"] = f"{100 * r.macro_acc:.1f}"
+        rows.append(row)
+    t1 = pd.DataFrame(rows).set_index("Method")
+    st.table(t1)
+    best_names = sorted({labels.get(m, m).replace(" (sub)", "") for m in details.best_single_model})
+    caption("Table 1. Percentage of questions where the selected answer was correct. *Best single model is chosen "
+            f"after seeing the results ({', '.join(best_names)}), so it is an optimistic baseline. With "
+            f"{int(details.n_questions.min())} questions per set, one question is "
+            f"{100 / details.n_questions.min():.1f} points.")
+
+    cc = main[main.method.str.startswith("CrossCheck (unsupervised")].iloc[0]
+    mv = main[main.method.str.startswith("Majority vote")].iloc[0]
+    bs = main[main.method.str.startswith("Best single")].iloc[0]
+    st.markdown(
+        f"On average CrossCheck scored {100 * cc.macro_acc:.1f}%, the same as majority vote ({100 * mv.macro_acc:.1f}%) "
+        f"and {100 * (cc.macro_acc - bs.macro_acc):.1f} points above the best single model. The oracle row shows how "
+        "little room there was: on GSM8K the best model was already at the ceiling, and on TriviaQA the gap was "
+        f"{100 * (det.loc['triviaqa', 'oracle_acc'] - det.loc['triviaqa', 'best_single_acc']):.1f} points. "
+        "At this sample size we read the accuracy results as a tie.")
+
+    # Figure 1: trust score vs correctness
     preds_path = ROOT / "results" / "runs" / run_id / "predictions.parquet"
     if preds_path.exists():
         preds = pd.read_parquet(preds_path)
         preds["selected_correct"] = [json.loads(c)[m] for c, m in zip(preds.correct, preds.crosscheck)]
-        hi = preds[~preds.abstain]
-        lo = preds[preds.abstain]
-        st.header("1 · When it's confident, can you trust it?")
-        c1, c2 = st.columns(2)
-        c1.markdown(big_number(f"{100 * hi.selected_correct.mean():.0f}%",
-                               f"right when the trust score was high<br><span class='cc-meta'>{len(hi)} questions</span>",
-                               "#16a34a"), unsafe_allow_html=True)
-        if len(lo):
-            c2.markdown(big_number(f"{100 * lo.selected_correct.mean():.0f}%",
-                                   "right when it showed the low-confidence warning<br><span class='cc-meta'>"
-                                   f"{len(lo)} questions</span>", "#dc2626"), unsafe_allow_html=True)
-        st.caption("The trust score comes only from how much the models agree with each other and with themselves. "
-                   "It never sees the correct answer.")
+        hi, lo = preds[~preds.abstain], preds[preds.abstain]
+        st.subheader("Does the trust score mean anything?")
+        bins = pd.cut(preds.trust, [-0.01, 0.25, 0.5, 0.75, 1.0], labels=["0–0.25", "0.25–0.5", "0.5–0.75", "0.75–1.0"])
+        b = (preds.groupby(bins, observed=True)
+             .agg(correct=("selected_correct", "sum"), n=("selected_correct", "size")).reset_index())
+        b["accuracy"] = 100 * b.correct / b.n
+        b["label"] = [f"{c}/{n}" for c, n in zip(b.correct, b.n)]
+        base = alt.Chart(b).encode(x=alt.X("trust:N", title="trust score of the selected answer", sort=None,
+                                           axis=alt.Axis(labelAngle=0)))
+        bars = base.mark_bar(color="#6b7280", size=48).encode(
+            y=alt.Y("accuracy:Q", title="selected answer correct (%)", scale=alt.Scale(domain=[0, 100])))
+        text = base.mark_text(dy=-8, color="#111827").encode(y="accuracy:Q", text="label:N")
+        st.altair_chart((bars + text).properties(height=260), use_container_width=True)
+        caption(f"Figure 1. Accuracy of the selected answer, grouped by its trust score (all {len(preds)} questions). "
+                "Labels show correct / total in each bin.")
+        st.markdown(
+            f"The score separates right from wrong answers reasonably well. Above the abstention threshold "
+            f"(τ = {cfg['scoring']['tau']}) the selected answer was correct in {int(hi.selected_correct.sum())} of "
+            f"{len(hi)} questions ({100 * hi.selected_correct.mean():.0f}%); below it, in "
+            f"{int(lo.selected_correct.sum())} of {len(lo)} ({100 * lo.selected_correct.mean():.0f}%). "
+            f"AUROC was {det.auroc_trust_score.min():.2f}–{det.auroc_trust_score.max():.2f} across the three sets. "
+            "The score is not calibrated yet, so it should be read as a ranking, not a probability.")
 
-        bins = pd.cut(preds.trust, [-0.01, 0.25, 0.5, 0.75, 1.0], labels=["0–0.25", "0.25–0.5", "0.5–0.75", "0.75–1"])
-        bucket = (preds.groupby(bins, observed=True)
-                  .agg(accuracy=("selected_correct", "mean"), n=("selected_correct", "size")).reset_index())
-        bucket["accuracy"] *= 100
-        chart = (alt.Chart(bucket).mark_bar(color="#2563eb")
-                 .encode(x=alt.X("trust:N", title="trust score", sort=None, axis=alt.Axis(labelAngle=0)),
-                         y=alt.Y("accuracy:Q", title="% of answers that were right", scale=alt.Scale(domain=[0, 105])),
-                         tooltip=["trust", alt.Tooltip("accuracy:Q", format=".0f"), "n"])
-                 .properties(height=240))
-        text = chart.mark_text(dy=-8).encode(text=alt.Text("n:Q", format="d"))
-        st.altair_chart(chart + text, use_container_width=True)
-        st.caption("Higher trust score → more often right. Number above each bar = questions in that range.")
+    # Table 2: abstention
+    st.subheader("Abstaining on low-trust questions")
+    t2 = pd.DataFrame([{
+        "Dataset": DATASET_NAMES.get(r.dataset, r.dataset),
+        "Accuracy, answering all": f"{100 * r.crosscheck_acc:.1f}",
+        "Questions answered": f"{100 * r.coverage_at_tau:.0f}%",
+        "Accuracy on answered": f"{100 * r.acc_when_answering:.1f}",
+    } for r in details.itertuples()]).set_index("Dataset")
+    st.table(t2)
+    caption(f"Table 2. Effect of withholding answers whose trust score is below τ = {cfg['scoring']['tau']}.")
 
-    # ---- 2. combining vs trusting one model
-    st.header("2 · Several models vs. trusting just one")
-    pick = {
-        "Random model": "Random model",
-        "Best single model": "Best single model",
-        "Majority vote (exact words)": "Majority vote",
-        "CrossCheck": "CrossCheck (unsupervised, phi=0, relaxed",
-        "Ceiling: any model right": "Oracle",
-    }
+    # Table 3: per model
+    st.subheader("Individual models")
     rows = []
-    for label, prefix in pick.items():
-        m = main[main.method.str.startswith(prefix)]
-        if len(m):
-            for d in datasets:
-                rows.append({"method": label, "dataset": DATASET_INFO.get(d, ("", d, ""))[1],
-                             "accuracy": 100 * m.iloc[0][f"{d}_acc"]})
-    comp = pd.DataFrame(rows)
-    chart = (alt.Chart(comp).mark_bar()
-             .encode(y=alt.Y("method:N", sort=list(pick), title=None, axis=alt.Axis(labelLimit=260)),
-                     x=alt.X("accuracy:Q", title="% answered correctly", scale=alt.Scale(domain=[0, 100])),
-                     color=alt.condition(alt.datum.method == "CrossCheck", alt.value("#dc2626"), alt.value("#9ca3af")),
-                     row=alt.Row("dataset:N", title=None, header=alt.Header(labelFontSize=15, labelFontWeight="bold")),
-                     tooltip=["method", "dataset", alt.Tooltip("accuracy:Q", format=".1f")])
-             .properties(height=150))
-    st.altair_chart(chart, use_container_width=True)
-    st.caption("The ceiling is the best any answer-picker could do with these models. The gap between the best single "
-               "model and the ceiling is the room there is to improve.")
+    for m in per_model[per_model.dataset == "all"].sort_values("accuracy", ascending=False).itertuples():
+        row = {"Model": m.label.replace(" (sub)", "")}
+        for d in datasets:
+            v = per_model[(per_model.model == m.model) & (per_model.dataset == d)].accuracy.iloc[0]
+            row[DATASET_NAMES.get(d, d)] = f"{100 * v:.1f}"
+        row["Overall"] = f"{100 * m.accuracy:.1f} [{100 * m.acc_lo:.0f}–{100 * m.acc_hi:.0f}]"
+        row["Only one right"] = m.unique_saves
+        row["Confidently wrong"] = f"{m.confident_wrong}/{m.n_wrong}"
+        rows.append(row)
+    st.table(pd.DataFrame(rows).set_index("Model"))
+    caption("Table 3. Accuracy of each model's main answer, with 95% bootstrap interval. \"Only one right\": questions "
+            "where no other model was correct. \"Confidently wrong\": wrong answers the model repeated in at least 80% "
+            "of its own samples.")
 
-    # ---- 3. knowing when to say "not sure"
-    st.header('3 · Saying "not sure" when the models disagree')
-    cols = st.columns(len(datasets))
-    for col, r in zip(cols, details.itertuples()):
-        _, short, _ = DATASET_INFO.get(r.dataset, ("", r.dataset, ""))
-        col.markdown(
-            f'<div class="cc-card"><b>{short}</b>'
-            f'<div style="margin-top:6px">Answers everything: <b>{100 * r.crosscheck_acc:.0f}%</b> right</div>'
-            f'<div>Only when confident: <b style="color:#16a34a">{100 * r.acc_when_answering:.0f}%</b> right</div>'
-            f'<div class="cc-meta">answered {100 * r.coverage_at_tau:.0f}% of questions, flagged the rest</div></div>',
-            unsafe_allow_html=True)
-
-    # ---- 4. the models themselves
-    st.header("4 · How the individual models did")
-    bym = per_model[per_model.dataset != "all"].copy()
-    bym["dataset"] = bym.dataset.map(lambda d: DATASET_INFO.get(d, ("", d, ""))[1])
-    bym["accuracy"] *= 100
-    chart = (alt.Chart(bym).mark_bar()
-             .encode(x=alt.X("label:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=160)),
-                     xOffset="dataset:N",
-                     y=alt.Y("accuracy:Q", title="% correct", scale=alt.Scale(domain=[0, 100])),
-                     color=alt.Color("dataset:N", legend=alt.Legend(orient="bottom", title=None)),
-                     tooltip=["label", "dataset", alt.Tooltip("accuracy:Q", format=".1f"), "n"])
-             .properties(height=280))
-    st.altair_chart(chart, use_container_width=True)
-    overall = per_model[per_model.dataset == "all"].sort_values("accuracy", ascending=False)
-    cols = st.columns(len(overall))
-    for col, r in zip(cols, overall.itertuples()):
-        col.markdown(
-            f'<div class="cc-card"><b>{html.escape(r.label)}</b>'
-            f'<div style="font-size:1.6rem;font-weight:800">{100 * r.accuracy:.0f}%</div>'
-            f'<div class="cc-meta">only model right: {r.unique_saves}×<br>confidently wrong: {r.confident_wrong}×</div></div>',
-            unsafe_allow_html=True)
-    st.caption('"Confidently wrong" = a wrong answer the model repeated in at least 80% of its own retries.')
-
-    # ---- 5. failure overlap: which models make the same mistakes
+    # Figure 2: error correlation
     labels_path = ROOT / "data" / "labels" / f"{run_id}_labels.parquet"
     if labels_path.exists():
         from crosscheck.signals.correlation import failure_phi
@@ -422,39 +430,48 @@ def render_results() -> None:
         lab = pd.read_parquet(labels_path).dropna(subset=["correct"])
         wide = lab.pivot_table(index="qid", columns="model", values="correct").dropna()
         phi = failure_phi({m: wide[m].astype(int).tolist() for m in wide.columns})
-        cells = [{"model A": labels.get(i, i), "model B": labels.get(j, j), "phi": phi[i][j] if i != j else 1.0}
-                 for i in wide.columns for j in wide.columns]
-        st.header("5 · Do the models make the same mistakes?")
-        heat = (alt.Chart(pd.DataFrame(cells)).mark_rect()
-                .encode(x=alt.X("model A:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=140)),
-                        y=alt.Y("model B:N", title=None, axis=alt.Axis(labelLimit=160)),
-                        color=alt.Color("phi:Q", scale=alt.Scale(scheme="reds", domain=[0, 1]), title="fail together"),
-                        tooltip=["model A", "model B", alt.Tooltip("phi:Q", format=".2f")])
-                .properties(height=260))
-        st.altair_chart(heat + heat.mark_text().encode(text=alt.Text("phi:Q", format=".2f"), color=alt.value("black")),
-                        use_container_width=True)
-        st.caption("Darker = the two models tend to get the same questions wrong (correlation of their mistakes, "
-                   f"over {len(wide)} questions). When such models agree, their agreement is weaker evidence.")
+        short = {m: labels.get(m, m).replace(" (sub)", "") for m in wide.columns}
+        cells = [{"a": short[i], "b": short[j], "phi": phi[i][j]} for i in wide.columns for j in wide.columns if i != j]
+        st.subheader("Do the models fail on the same questions?")
+        heat = alt.Chart(pd.DataFrame(cells)).encode(
+            x=alt.X("a:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=140)),
+            y=alt.Y("b:N", title=None, axis=alt.Axis(labelLimit=160)))
+        rect = heat.mark_rect().encode(color=alt.Color("phi:Q", scale=alt.Scale(scheme="greys", domain=[0, 1]),
+                                                       legend=alt.Legend(title="φ")))
+        txt = heat.mark_text().encode(text=alt.Text("phi:Q", format=".2f"),
+                                      color=alt.condition(alt.datum.phi > 0.5, alt.value("white"), alt.value("black")))
+        st.altair_chart((rect + txt).properties(height=260), use_container_width=True)
+        top = max(((i, j) for i in wide.columns for j in wide.columns if i < j), key=lambda p: phi[p[0]][p[1]])
+        low = min(((i, j) for i in wide.columns for j in wide.columns if i < j), key=lambda p: phi[p[0]][p[1]])
+        caption(f"Figure 2. Correlation (φ) between the models' errors over {len(wide)} questions. Higher means the two "
+                "models tend to get the same questions wrong.")
+        st.markdown(
+            f"Errors are clearly correlated. The strongest pair is {short[top[0]]} and {short[top[1]]} "
+            f"(φ = {phi[top[0]][top[1]]:.2f})"
+            + (", which come from the same model family" if cfg["models"].get(top[0], {}).get("family")
+               and cfg["models"][top[0]].get("family") == cfg["models"].get(top[1], {}).get("family") else "")
+            + f"; the weakest is {short[low[0]]} and "
+            f"{short[low[1]]} (φ = {phi[low[0]][low[1]]:.2f}). When two correlated models agree, their agreement is "
+            "weaker evidence than agreement between independent ones. The current scorer treats every model as "
+            "independent (φ = 0).")
 
-    # ---- open questions (computed where possible)
-    st.header("What this raises")
-    tq = details.set_index("dataset")
-    bullets = []
-    if "truthfulqa" in tq.index:
-        r = tq.loc["truthfulqa"]
-        bullets.append(f"On the **myth** questions, {100 * r.share_3plus_agree_on_wrong:.0f}% of the time three or more "
-                       "models agreed on the **same wrong answer**. Counting votes can't catch a mistake everyone shares. "
-                       "Should models that tend to fail together count as fewer votes?")
-    bullets.append('Today\'s trust score ranks answers. Could it be tuned so that 0.8 really means '
-                   '"right 8 times out of 10"?')
-    bullets.append(f"These results come from {len(cfg['models'])} freely available models, two from the same family. "
-                   "How much does a more varied group of models help?")
-    bullets.append("Can the claim-by-claim check point to the exact sentence that is wrong in a longer answer?")
-    for b in bullets:
-        st.markdown(f"- {b}")
+    st.subheader("Limitations and next steps")
+    tq = det.loc["truthfulqa"] if "truthfulqa" in det.index else None
+    items = [
+        "Small sample: 30 questions per dataset, so intervals are wide.",
+        "The model pool is limited to what the free API offered, including two models from the same family. "
+        "The planned pool has five models from different families.",
+        "The LLM grader is also one of the four models. A hand-checked sample of labels is still to be done.",
+    ]
+    if tq is not None:
+        items.append(f"On TruthfulQA, {100 * tq.share_3plus_agree_on_wrong:.0f}% of questions had three or more models "
+                     "agreeing on the same wrong answer, which plain agreement cannot catch. The next version weights "
+                     "agreement by the error correlation in Figure 2.")
+    items.append("Calibrate the trust score on a held-out split so it reads as a probability of being correct.")
+    for it in items:
+        st.markdown(f"- {it}")
 
-    with st.expander("Full numbers, method and caveats"):
-        report = ROOT / "results" / "PILOT_REPORT.md"
+    with st.expander("Full report (all methods, intervals and per-dataset details)"):
         if report.exists():
             st.markdown(report.read_text(encoding="utf-8"))
 
