@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import random
+import threading
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
@@ -26,13 +27,15 @@ from ..labeling.label import label_answer
 from ..pipeline import check
 from .metrics import auroc, bootstrap_ci, mrr
 
+_WRITE_LOCK = threading.Lock()
+
 DATASET_NAMES = {"triviaqa": "TriviaQA", "truthfulqa": "TruthfulQA", "gsm8k": "GSM8K"}
 
 
 def _paths(cfg: dict) -> dict[str, Path]:
     run_id = cfg["pilot"]["run_id"]
     p = {
-        "results_jsonl": resolve_path(cfg["paths"]["generations"]) / f"{run_id}.jsonl",
+        "gen_dir": resolve_path(cfg["paths"]["generations"]) / run_id,  # one JSONL per dataset
         "labels": resolve_path(cfg["paths"]["labels"]) / f"{run_id}_labels.parquet",
         "run_dir": resolve_path(cfg["paths"]["results"]) / "runs" / run_id,
         "tables": resolve_path(cfg["paths"]["results"]) / "tables",
@@ -40,26 +43,29 @@ def _paths(cfg: dict) -> dict[str, Path]:
     }
     for key in ("run_dir", "tables"):
         p[key].mkdir(parents=True, exist_ok=True)
-    p["results_jsonl"].parent.mkdir(parents=True, exist_ok=True)
+    p["gen_dir"].mkdir(parents=True, exist_ok=True)
     p["labels"].parent.mkdir(parents=True, exist_ok=True)
     return p
 
 
-def _read_records(path: Path) -> list[dict]:
-    if not path.exists():
-        return []
-    with open(path, encoding="utf-8") as f:
-        return [json.loads(line) for line in f if line.strip()]
+def _read_records(gen_dir: Path) -> list[dict]:
+    records = []
+    for path in sorted(gen_dir.glob("*.jsonl")):
+        with open(path, encoding="utf-8") as f:
+            records += [json.loads(line) for line in f if line.strip()]
+    return records
 
 
 # --------------------------------------------------------------------------- run
 
-def run(cfg: dict, limit: int | None = None) -> None:
+def run(cfg: dict, limit: int | None = None, datasets: list[str] | None = None) -> None:
     paths = _paths(cfg)
-    done = {r["qid"] for r in _read_records(paths["results_jsonl"])}
+    done = {r["qid"] for r in _read_records(paths["gen_dir"])}
     cache = get_cache(cfg)
     failures = 0
     for dataset, n in cfg["pilot"]["datasets"].items():
+        if datasets and dataset not in datasets:
+            continue
         rows = load_sample(dataset, n, cfg)
         todo = [r for r in rows if r["qid"] not in done][: limit or None]
         print(f"[{dataset}] {len(rows)} sampled, {sum(r['qid'] in done for r in rows)} already done, {len(todo)} to run now")
@@ -71,7 +77,7 @@ def run(cfg: dict, limit: int | None = None) -> None:
                 failures += 1
                 print(f"  ! {row['qid']} failed: {type(err).__name__}: {str(err)[:200]}")
                 continue
-            with open(paths["results_jsonl"], "a", encoding="utf-8") as f:
+            with _WRITE_LOCK, open(paths["gen_dir"] / f"{dataset}.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps({"qid": row["qid"], "dataset": dataset, "row": row, "result": res}, ensure_ascii=False) + "\n")
             print(f"  {i}/{len(todo)} {row['qid']}: selected={res['selected']} score={res['trust_score']:.2f} "
                   f"api_calls={res['cost']['api_calls_uncached']} cache_hits={cache.hits - hits0} "
@@ -85,7 +91,7 @@ def run(cfg: dict, limit: int | None = None) -> None:
 def label(cfg: dict) -> None:
     paths = _paths(cfg)
     cache = get_cache(cfg)
-    records = _read_records(paths["results_jsonl"])
+    records = _read_records(paths["gen_dir"])
     out = []
     for n, rec in enumerate(records, 1):
         row, res = rec["row"], rec["result"]
@@ -132,7 +138,7 @@ def _fmt_ci(mean: float, lo: float, hi: float) -> str:
 
 def report(cfg: dict) -> None:
     paths = _paths(cfg)
-    records = _read_records(paths["results_jsonl"])
+    records = _read_records(paths["gen_dir"])
     labels = pd.read_parquet(paths["labels"])
     lab = {(r.qid, r.model): r.correct for r in labels.itertuples()}
     priority = cfg["model_priority"]
@@ -172,8 +178,22 @@ def report(cfg: dict) -> None:
     methods["Random model (avg of 10 seeds)"] = None  # handled separately
     methods["Best single model (picked on pilot, optimistic)"] = lambda q: q["correct"][best_single[q["dataset"]]]
     methods["Majority vote (string)"] = lambda q: q["correct"][q["majority"]]
-    methods["Largest meaning cluster (unweighted)"] = lambda q: q["correct"][q["largest_cluster"]]
-    methods["CrossCheck (unsupervised, phi=0)"] = lambda q: q["correct"][q["crosscheck"]]
+    methods[f"Largest meaning cluster (unweighted, {cfg['grouping'].get('equivalence', 'strict')} NLI)"] = lambda q: q["correct"][q["largest_cluster"]]
+    eq_name = cfg["grouping"].get("equivalence", "strict")
+    methods[f"CrossCheck (unsupervised, phi=0, {eq_name} NLI)"] = lambda q: q["correct"][q["crosscheck"]]
+    for extra in cfg["pilot"].get("compare_runs", []):
+        # Same generations re-grouped under another equivalence rule (cached, no new API calls)
+        other_gen = resolve_path(cfg["paths"]["generations"]) / extra["run_id"]
+        other = {r["qid"]: r["result"] for r in _read_records(other_gen)}
+        if not all(q["qid"] in other for q in qrows):
+            print(f"Skipping compare run {extra['run_id']}: it does not cover every pilot question.")
+            continue
+        for q in qrows:
+            q[f"sel_{extra['run_id']}"] = other[q["qid"]]["selected"]
+            q[f"lc_{extra['run_id']}"] = _largest_cluster(other[q["qid"]]["candidates"], priority)
+        rid = extra["run_id"]
+        methods[f"Largest meaning cluster ({extra['name']})"] = lambda q, rid=rid: q["correct"][q[f"lc_{rid}"]]
+        methods[f"CrossCheck ({extra['name']})"] = lambda q, rid=rid: q["correct"][q[f"sel_{rid}"]]
     methods["Oracle (any model correct)"] = lambda q: int(any(q["correct"].values()))
 
     def random_acc(qs):
@@ -286,6 +306,12 @@ def _write_markdown(cfg, paths, main_df, extras_df, model_df, datasets, excluded
              "smaller than that are not evidence of anything. \"Best single\" is picked on the same 30 questions it is "
              "scored on, which flatters it. The score is uncalibrated: the trust score ranks answers; it is not a probability. "
              "The LLM-judge labels have not been hand-audited yet (SPEC §5 step 4).\n")
+    judge_in_pool = any(m["litellm"] == cfg["judge"]["litellm"] for m in cfg["models"].values())
+    L.append("**Models.** The free Groq account has no Llama / Mistral / Gemma / Phi, so the pool is "
+             + ", ".join(f"{m['label']} (`{m['litellm']}`)" for m in cfg["models"].values())
+             + ". Two of these are from the same family (GPT-OSS), which limits diversity. "
+             + f"**Judge:** `{cfg['judge']['litellm']}`"
+             + (", which is also a pool model, so labels may favour its own answers.\n" if judge_in_pool else ".\n"))
 
     L.append("## Selection accuracy (%) with 95% bootstrap CI\n")
     hdr = "| Method | " + " | ".join(names) + " | Macro avg |"

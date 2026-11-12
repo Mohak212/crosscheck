@@ -108,6 +108,8 @@ class APIBackend:
         self.label = model_cfg.get("label", key)
         self.no_system = bool(model_cfg.get("no_system", False))
         self.rpm = float(model_cfg.get("rpm", 30))
+        self.extra = dict(model_cfg.get("extra") or {})
+        self.max_tokens_extra = int(model_cfg.get("max_tokens_extra", 0))  # headroom for hidden reasoning tokens
         self.gen_cfg = gen_cfg
         self.cache = cache
 
@@ -115,12 +117,14 @@ class APIBackend:
         top_p = self.gen_cfg.get("top_p", 0.95) if temperature > 0 else 1.0
         want_lp = bool(self.gen_cfg.get("request_logprobs", False))
         payload = {"model": self.litellm_model, "messages": messages, "temperature": temperature, "top_p": top_p,
-                   "max_tokens": max_tokens, "sample_idx": sample_idx, "logprobs": want_lp}
+                   "max_tokens": max_tokens, "sample_idx": sample_idx, "logprobs": want_lp,
+                   "extra": self.extra, "max_tokens_extra": self.max_tokens_extra}
         hit = self.cache.get("gen", payload)
         if hit is not None:
             return Generation(**{**hit, "cached": True})
 
-        resp, latency = call_chat(self.litellm_model, messages, temperature=temperature, max_tokens=max_tokens,
+        resp, latency = call_chat(self.litellm_model, messages, temperature=temperature,
+                                  max_tokens=max_tokens + self.max_tokens_extra, extra=self.extra,
                                   top_p=top_p, rpm=self.rpm, timeout_s=self.gen_cfg.get("timeout_s", 60),
                                   max_retries=self.gen_cfg.get("max_retries", 6), logprobs=want_lp)
         choice = resp.choices[0]

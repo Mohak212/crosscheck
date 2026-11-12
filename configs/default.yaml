@@ -12,32 +12,45 @@ paths:
   results: results
 
 # --- Model pool (live + pilot). `litellm` is the LiteLLM model string. ---
-# rpm = our own client-side request limit per model (kept below provider free-tier limits).
+# CURRENT POOL: free Groq models only (the Groq account hosts no Llama / Mistral / Gemma / Phi).
+# These are SUBSTITUTES for the SPEC §4.2 pool; configs/openrouter_pool.yaml has the spec-family pool
+# (Llama, Qwen, Mistral, Gemma, Phi) for when OpenRouter credit is added.
+# rpm = our own client-side request limit per model (Groq free tier: 30 rpm, 1000 req/day, 6-8k tokens/min).
+# extra = provider parameters; reasoning models get their thinking turned off / kept low, and
+# max_tokens_extra adds headroom so hidden reasoning tokens don't eat the answer budget.
 models:
-  llama:
-    litellm: groq/llama-3.1-8b-instant              # SPEC: meta-llama/Llama-3.1-8B-Instruct (same model)
-    label: "Llama 3.1 8B (Groq)"
+  gpt_oss_120b:
+    litellm: groq/openai/gpt-oss-120b
+    label: "GPT-OSS 120B (sub)"
+    family: OpenAI GPT-OSS
+    substitute_for: none (extra family; Groq has no Llama / Mistral / Gemma / Phi)
     rpm: 25
+    extra: {reasoning_effort: low}
+    max_tokens_extra: 512
   qwen:
-    litellm: openrouter/qwen/qwen-2.5-72b-instruct   # SPEC: Qwen2.5-7B-Instruct (7B not hosted; same Qwen2.5 family)
-    label: "Qwen 2.5 72B (OpenRouter)"
-    rpm: 60
-  mistral:
-    litellm: openrouter/mistralai/mistral-nemo       # SPEC: Mistral-7B-Instruct-v0.3 (closest small Mistral)
-    label: "Mistral Nemo 12B (OpenRouter)"
-    rpm: 60
-  gemma:
-    litellm: openrouter/google/gemma-3-12b-it        # SPEC: gemma-2-9b-it (closest current small Gemma)
-    label: "Gemma 3 12B (OpenRouter)"
-    rpm: 60
-    no_system: true                                   # Gemma chat template has no system role
-  phi:
-    litellm: openrouter/microsoft/phi-4              # SPEC: Phi-3.5-mini-instruct (closest hosted Phi)
-    label: "Phi-4 14B (OpenRouter)"
-    rpm: 60
+    litellm: groq/qwen/qwen3.8-27b
+    label: "Qwen3.8 27B"
+    family: Qwen
+    substitute_for: Qwen/Qwen2.5-7B-Instruct (same family, newer and larger)
+    rpm: 25
+    extra: {reasoning_effort: none}
+  gpt_oss_20b:
+    litellm: groq/openai/gpt-oss-20b
+    label: "GPT-OSS 20B (sub)"
+    family: OpenAI GPT-OSS
+    substitute_for: none (extra model; same family as GPT-OSS 120B)
+    rpm: 25
+    extra: {reasoning_effort: low}
+    max_tokens_extra: 512
+  allam:
+    litellm: groq/allam-2-7b
+    label: "ALLaM-2 7B (sub)"
+    family: SDAIA ALLaM (Llama-style architecture)
+    substitute_for: closest to the 7-9B Llama / Mistral slot
+    rpm: 25
 
-# Fixed model priority used ONLY to break exact ties (declared up front, never tuned on labels).
-model_priority: [qwen, llama, gemma, mistral, phi]
+# Fixed model priority used ONLY to break exact ties (declared up front by model size, never tuned on labels).
+model_priority: [gpt_oss_120b, qwen, gpt_oss_20b, allam]
 
 generation:
   k_samples: 3            # SPEC uses 5; demo uses 3
@@ -54,6 +67,11 @@ grouping:
   nli_model: MoritzLaurer/DeBERTa-v3-large-mnli-fever-anli-ling-wanli
   cosine_skip_threshold: 0.5   # pairs below this are "not equivalent" without running NLI
   entail_threshold: 0.5
+  # strict  = SPEC §6.1: P(entail) > 0.5 in BOTH directions.
+  # relaxed = P(entail) > 0.5 in EITHER direction and P(contra) < 0.5 in both. Added because strict splits
+  #           free-form answers that agree but where one adds detail ("Marie Curie, 1903" vs "... and she
+  #           later won a second prize"). The pilot reports CrossCheck under both rules.
+  equivalence: relaxed
   nli_batch_size: 16
 
 # Pairwise failure correlation. Demo: phi = 0 for every pair (no calibration data yet),
@@ -75,9 +93,14 @@ extension:
   vote_prob_threshold: 0.5
 
 # --- LLM judge for labeling (SPEC §5). Must not be one of the pool models. ---
+# DEVIATION: the Groq account has no non-pool chat model, so the judge is GPT-OSS 120B, which is also in
+# the pool. That can bias labels toward its own answers; reported as a caveat. Switch to a non-pool
+# model (e.g. openrouter/meta-llama/llama-3.3-70b-instruct) once OpenRouter credit exists.
 judge:
-  litellm: groq/llama-3.3-70b-versatile
+  litellm: groq/openai/gpt-oss-120b
   rpm: 25
+  extra: {reasoning_effort: medium}
+  max_tokens: 1024
 
 # --- Live demo ---
 live:

@@ -46,21 +46,24 @@ def probe(config: str = typer.Option(None)):
     from .generation.backends import call_chat
 
     cfg = load_config(config)
-    targets = {k: v["litellm"] for k, v in cfg["models"].items()} | {"judge": cfg["judge"]["litellm"]}
-    for key, model in targets.items():
+    targets = dict(cfg["models"]) | {"judge": cfg["judge"]}
+    for key, tcfg in targets.items():
+        model = tcfg["litellm"]
         try:
             resp, latency = call_chat(model, [{"role": "user", "content": "What is the capital of France? One word."}],
-                                      temperature=0.0, max_tokens=10, max_retries=1)
+                                      temperature=0.0, max_tokens=10 + int(tcfg.get("max_tokens_extra", 0)) + (300 if key == "judge" else 0),
+                                      max_retries=1, extra=tcfg.get("extra"))
             typer.echo(f"OK   {key:8s} {model:50s} {latency:5.2f}s  {resp.choices[0].message.content!r}")
         except Exception as err:  # noqa: BLE001
             typer.echo(f"FAIL {key:8s} {model:50s} {type(err).__name__}: {str(err)[:200]}")
 
 
 @pilot_app.command("run")
-def pilot_run(config: str = "configs/pilot.yaml", limit: int = typer.Option(None, help="max questions per dataset this run")):
+def pilot_run(config: str = "configs/pilot.yaml", limit: int = typer.Option(None, help="max questions per dataset this run"),
+              datasets: str = typer.Option(None, help="comma-separated subset, e.g. truthfulqa,gsm8k")):
     from .evaluation import pilot
 
-    pilot.run(load_config(config), limit=limit)
+    pilot.run(load_config(config), limit=limit, datasets=datasets.split(",") if datasets else None)
 
 
 @pilot_app.command("label")

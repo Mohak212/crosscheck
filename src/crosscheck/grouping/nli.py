@@ -18,7 +18,12 @@ _LOCK = threading.Lock()
 def _load(name: str):
     global _MODEL, _TOKENIZER, _LABELS
     if _MODEL is None:
+        import os
+
         import torch
+
+        if os.getenv("CROSSCHECK_TORCH_THREADS"):  # cap CPU threads when several processes share the machine
+            torch.set_num_threads(int(os.environ["CROSSCHECK_TORCH_THREADS"]))
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
         _TOKENIZER = AutoTokenizer.from_pretrained(name)

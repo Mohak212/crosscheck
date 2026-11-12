@@ -9,3 +9,5 @@ pilot:
     triviaqa: 30
     truthfulqa: 30
     gsm8k: 30
+  compare_runs:
+    - {run_id: pilot_api_v1_strict, name: "strict bidirectional NLI, as in SPEC"}

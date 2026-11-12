@@ -47,11 +47,12 @@ def judge(question: str, candidate: str, gold: list[str], gold_incorrect: list[s
     jcfg = cfg["judge"]
     messages = [{"role": "system", "content": SYSTEM},
                 {"role": "user", "content": _prompt(question, candidate, gold, gold_incorrect)}]
-    payload = {"model": jcfg["litellm"], "messages": messages}
+    payload = {"model": jcfg["litellm"], "messages": messages, "extra": jcfg.get("extra")}
     hit = cache.get("judge", payload)
     if hit is not None:
         return hit["correct"]
-    resp, _ = call_chat(jcfg["litellm"], messages, temperature=0.0, max_tokens=20, rpm=jcfg.get("rpm", 25),
+    resp, _ = call_chat(jcfg["litellm"], messages, temperature=0.0, max_tokens=jcfg.get("max_tokens", 20),
+                        rpm=jcfg.get("rpm", 25), extra=jcfg.get("extra"),
                         max_retries=cfg["generation"].get("max_retries", 6))
     raw = resp.choices[0].message.content or ""
     verdict = _parse(raw)

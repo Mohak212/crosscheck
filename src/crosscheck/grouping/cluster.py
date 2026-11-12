@@ -70,9 +70,14 @@ def equivalent_pairs(question: str, pairs: list[tuple[str, str]], style: str, cf
             nli_inputs += [(pa, pb), (pb, pa)]
         probs = nli_probs(nli_inputs, cfg, cache, stats.nli)
         thr = cfg["grouping"]["entail_threshold"]
+        relaxed = cfg["grouping"].get("equivalence", "strict") == "relaxed"
         for j, i in enumerate(need_nli):
             fwd, bwd = probs[2 * j], probs[2 * j + 1]
-            result[i] = fwd["entailment"] > thr and bwd["entailment"] > thr
+            if relaxed:
+                # one answer implies the other (e.g. it only adds detail) and neither contradicts the other
+                result[i] = max(fwd["entailment"], bwd["entailment"]) > thr and max(fwd["contradiction"], bwd["contradiction"]) < thr
+            else:
+                result[i] = fwd["entailment"] > thr and bwd["entailment"] > thr
         stats.nli_checked += len(need_nli)
     return result  # type: ignore[return-value]
 

@@ -58,7 +58,18 @@ def get_cfg() -> dict:
     return load_config()
 
 
+@st.cache_resource(show_spinner="Loading the NLI and embedding models (first start only)…")
+def warm_models(cfg: dict) -> bool:
+    """Load DeBERTa NLI + bge once per server, so the first question isn't slowed by model loading."""
+    from crosscheck.cache import get_cache
+    from crosscheck.grouping.cluster import equivalent_pairs
+
+    equivalent_pairs("warm-up", [("Paris", "The capital is Paris.")], "freeform", cfg, get_cache(cfg))
+    return True
+
+
 cfg = get_cfg()
+warm_models(cfg)
 model_keys = list(cfg["models"])
 labels = {k: cfg["models"][k]["label"] for k in model_keys}
 
@@ -72,6 +83,12 @@ with st.sidebar:
                          index=["freeform", "short", "math"].index(st.session_state.get("style", "freeform")),
                          help="freeform: 1–2 sentences · short: a few words · math: step by step with a final number")
     st.session_state["style"] = style
+    with st.expander("Which models are these?"):
+        for key in model_keys:
+            m = cfg["models"][key]
+            st.markdown(f"**{m['label']}**: `{m['litellm']}`  \n"
+                        f"{m.get('family', '')}; stands in for: {m.get('substitute_for', 'n/a')}")
+        st.caption("(sub) = substitute: the free Groq account has no Llama / Mistral / Gemma / Phi models.")
     st.caption(f"Abstain threshold τ = {cfg['scoring']['tau']}. Demo version: scores are uncalibrated, "
                "phi = 0 (no diversity weighting yet), no token features.")
 
@@ -80,7 +97,7 @@ tab_play, tab_results = st.tabs(["Playground", "Pilot results"])
 # ----------------------------------------------------------------- playground
 with tab_play:
     st.title("CrossCheck Playground")
-    st.write("Ask 5 different LLMs, group their answers by meaning, and pick the one the evidence supports.")
+    st.write(f"Ask {len(model_keys)} different LLMs, group their answers by meaning, and pick the one the evidence supports.")
 
     cols = st.columns(len(PRESETS))
     for col, (name, q, s) in zip(cols, PRESETS):

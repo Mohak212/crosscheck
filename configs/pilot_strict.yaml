@@ -1,0 +1,10 @@
+# Same pilot, but SPEC's strict bidirectional-NLI equivalence. Re-uses every cached generation and NLI
+# pair from configs/pilot.yaml, so it makes no new API calls.
+extends: pilot.yaml
+
+grouping:
+  equivalence: strict
+
+pilot:
+  run_id: pilot_api_v1_strict
+  compare_runs: []
