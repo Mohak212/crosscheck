@@ -20,11 +20,13 @@ from crosscheck.pipeline import check
 st.set_page_config(page_title="CrossCheck Playground", page_icon="✅", layout="wide")
 
 CLUSTER_COLORS = ["#2563eb", "#d97706", "#7c3aed", "#0891b2", "#db2777"]
+# label -> (solid colour, light tint, text, icon)
 CLAIM_STYLE = {
-    "supported": ("#dcfce7", "#166534", "Supported"),
-    "contradicted": ("#fee2e2", "#991b1b", "Contradicted"),
-    "unverified": ("#fef9c3", "#854d0e", "Unverified"),
+    "supported": ("#16a34a", "#dcfce7", "SUPPORTED", "✅"),
+    "contradicted": ("#dc2626", "#fee2e2", "DISPUTED", "❌"),
+    "unverified": ("#ca8a04", "#fef9c3", "UNVERIFIED", "❓"),
 }
+GROUP_NAMES = "ABCDE"
 SIGNAL_NAMES = {"agree_div": "Cross-model agreement", "self_cons": "Self-consistency", "tok_conf": "Token confidence"}
 
 # Chosen from real test runs of the 4 models (main answers), to show different levels of agreement:
@@ -186,42 +188,58 @@ with tab_play:
         sel = res["candidates"][0]
         claims_html = ""
         if res.get("claims"):
-            spans = []
+            rows = []
             for c in res["claims"]:
-                bg, fg, name = CLAIM_STYLE[c["label"]]
+                solid, tint, name, icon = CLAIM_STYLE[c["label"]]
                 sup = [labels[j] for j, v in c["votes"].items() if v == "support"]
                 con = [labels[j] for j, v in c["votes"].items() if v == "contradict"]
-                tip = f"{name}. Supported by: {', '.join(sup) or 'none'}. Contradicted by: {', '.join(con) or 'none'}."
-                spans.append(f'<span class="cc-claim" style="background:{bg};color:{fg}" title="{html.escape(tip)}">'
-                             f'{html.escape(c["claim"])}</span>')
+                who = (f"supported by {', '.join(sup) or 'no one'} · contradicted by {', '.join(con) or 'no one'}")
+                rows.append(
+                    f'<div style="background:{tint};border-left:6px solid {solid};border-radius:8px;padding:8px 12px;margin:6px 0">'
+                    f'<span class="cc-badge" style="background:{solid};font-size:0.8rem">{icon} {name}</span> '
+                    f'<span style="font-size:1.1rem">{html.escape(c["claim"])}</span>'
+                    f'<div class="cc-meta" style="margin-top:2px">{html.escape(who)}</div></div>')
             h = res["hallucination_score"]
             claims_html = (f'<div style="margin-top:14px"><b>Claim check</b> '
-                           f'<span class="cc-meta">(hover a claim to see which models support or contradict it; '
-                           f'hallucination score h = {h:.2f})</span><div>{" ".join(spans)}</div></div>')
+                           f'<span class="cc-meta">(each claim checked against the other models; hallucination score '
+                           f'h = {h:.2f}, 0 = all supported, 1 = all disputed)</span>{"".join(rows)}</div>')
+
+        # answer groups summary: which models said the same thing
+        groups: dict[int, list[dict]] = {}
+        for c in res["candidates"]:
+            groups.setdefault(c["features"]["cluster"], []).append(c)
+        chips = []
+        for cid, members in groups.items():
+            col = CLUSTER_COLORS[cid % len(CLUSTER_COLORS)]
+            ans = " ".join(members[0]["answer"].split())
+            ans = ans if len(ans) < 70 else ans[:67] + "…"
+            chips.append(
+                f'<div style="border:2px solid {col};border-radius:10px;padding:8px 12px;margin:4px 0">'
+                f'<span class="cc-badge" style="background:{col};font-size:0.85rem">Group {GROUP_NAMES[cid % 5]} · '
+                f'{len(members)} model(s)</span> <b>{html.escape(ans)}</b>'
+                f'<div class="cc-meta">{html.escape(", ".join(m["label"] for m in members))}</div></div>')
+
         st.markdown(
             f"""<div class="cc-card cc-top">
-<div><span class="cc-badge" style="background:{badge_color}">Trust score {trust:.2f}</span>
-<span class="cc-meta">&nbsp;uncalibrated · selected from <b>{html.escape(sel['label'])}</b> ·
-{res['n_clusters']} distinct meaning(s) among {len(res['candidates'])} answers</span></div>
-<div class="cc-answer">{html.escape(res['selected_answer'])}</div>{claims_html}</div>""",
+<div><span class="cc-badge" style="background:{badge_color};font-size:1.1rem">Trust score {trust:.2f}</span>
+<span class="cc-meta">&nbsp;uncalibrated · selected from <b>{html.escape(sel['label'])}</b></span></div>
+<div class="cc-answer">{html.escape(res['selected_answer'])}</div>{claims_html}
+<div style="margin-top:14px"><b>How the models split</b> <span class="cc-meta">({res['n_clusters']} different answer(s)
+among {len(res['candidates'])} models)</span>{"".join(chips)}</div></div>""",
             unsafe_allow_html=True,
         )
-        if res.get("claims"):
-            st.markdown('<span class="cc-claim" style="background:#dcfce7;color:#166534">green = other models support it</span>'
-                        '<span class="cc-claim" style="background:#fef9c3;color:#854d0e">yellow = unverified</span>'
-                        '<span class="cc-claim" style="background:#fee2e2;color:#991b1b">red = other models contradict it</span>',
-                        unsafe_allow_html=True)
 
         left, right = st.container(), st.container()  # stacked: readable on narrow screens and projectors
         # --- ranked answer cards
         with left:
             st.subheader("All answers, ranked")
-            st.caption("Cards with the same coloured border say the same thing (same meaning cluster).")
+            st.caption("Same colour and group letter = same answer (same meaning).")
             for rank, c in enumerate(res["candidates"], 1):
                 f = c["features"]
                 st.markdown(
-                    f"""<div class="cc-card" style="border-left: 8px solid {color_of[c['model']]}">
+                    f"""<div class="cc-card" style="border-left: 14px solid {color_of[c['model']]}">
 <span class="cc-rank">{rank}</span><span class="cc-model">{html.escape(c['label'])}</span>
+<span class="cc-badge" style="background:{color_of[c['model']]};font-size:0.8rem">Group {GROUP_NAMES[f['cluster'] % 5]}</span>
 <span class="cc-meta">&nbsp; score {c['score']:.2f} · agrees with {f['cluster_size'] - 1} other model(s) ·
 self-consistency {f['self_cons']:.2f} · {c['latency_s']:.1f}s</span>
 <div style="margin-top:8px; white-space: pre-wrap">{html.escape(c['answer'])}</div></div>""",
