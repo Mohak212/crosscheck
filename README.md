@@ -24,11 +24,15 @@ endpoint (`GET /info`, `POST /query` returning the answer **and the passages it 
 
 | Ranking feature (0-1) | Weight | How it is measured |
 |---|---|---|
-| Faithfulness to own sources | 0.40 | share of the answer's claims backed by its own retrieved passages: DeBERTa-v3-large NLI, then an LLM second opinion (Qwen) for claims the NLI could not confirm |
-| Completeness | 0.25 | share of all verified facts (claims any pipeline grounded in its sources) that this answer also states |
-| Agreement with other pipeline | 0.15 | share of its claims the other pipeline's answer also entails, minus contradictions (NLI) |
-| Retrieval relevance | 0.10 | bge cosine between the question and its retrieved passages, rescaled |
-| Answer relevance | 0.10 | bge cosine between the question and the answer, rescaled |
+| Faithfulness to own sources | 0.30 | share of the answer's claims backed by its own retrieved passages: DeBERTa-v3-large NLI; claims it cannot confirm with ≥ 0.8 confidence get an LLM second opinion (Qwen) |
+| Judge: quality of meaning | 0.30 | pairwise LLM judge (Qwen, a different family from both vendors' models) reads both answers and both sets of passages and scores each 1-10 on correctness, whether it answers the question, and declining instead of guessing; run in both orders and averaged, and a pick that flips with the order counts as a tie |
+| Completeness | 0.15 | share of all verified facts (claims any pipeline grounded in its sources) that this answer also states; n/a for an answer that declines |
+| Agreement with other pipeline | 0.10 | share of its claims the other pipeline's answer also entails, minus contradictions (NLI) |
+| Retrieval relevance | 0.075 | bge cosine between the question and its retrieved passages, rescaled |
+| Answer relevance | 0.075 | bge cosine between the question and the answer, rescaled |
+
+A feature that does not apply to a question is left out and the other weights renormalised. The judge also lists
+the points where the two answers differ in meaning and the statements it considers wrong; the UI shows both.
 
 Claims are labelled **grounded** (in its own sources), **not in sources** (another pipeline says the same),
 **contradicted**, or **unsupported**; hallucination rate h = (contradicted + unsupported + 0.5·not-in-sources) / claims.
@@ -47,10 +51,12 @@ answers without API calls). Of the 8 questions where exactly one vendor was righ
 |---|---|---|---|---|---|
 | v1: NLI only, 4 features | 3 | 2 | 3 | 0.60 | 25% vs 50% |
 | v2: + completeness, + LLM second opinion | 4 | 4 | 0 | 0.80 | 5% vs 41% |
+| v3: + meaning-based judge (both orders) | 8 | 0 | 0 | 0.93 | 8% vs 40% |
 
 v1 failed on short answers that were true but incomplete, and missed facts inside long list-style passages.
-Both versions were tuned and scored on the same 13 questions, so this is not an independent test; a held-out
-question set is the next step. Files: `results/rag/summary.json`, `summary_v1.json`, `results/tables/rag_benchmark*.csv`.
+v2 fixed that but left half the decisive questions as ties. v3 adds the judge, which reads the answers for meaning;
+the remaining "too close to call" results are all on questions where both vendors were right. All versions were tuned and scored on the same 13 questions, so this is not an independent test; a held-out
+question set is the next step. Files: `results/rag/summary.json`, `summary_v1.json`, `summary_v2.json`, `results/tables/rag_benchmark*.csv`.
 
 The two demo pipelines are built on our RBI/SEBI regulatory RAG
 ([rag-regulatory-intelligence](https://github.com/Mohak212/rag-regulatory-intelligence), `FinancialRag/`):

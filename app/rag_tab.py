@@ -20,10 +20,13 @@ RUNS_DIR = ROOT / "data" / "rag_runs"
 KEY_PATH = ROOT / "data" / "rag_eval" / "answer_key.yaml"
 
 PIPE_COLORS = ["#1d4ed8", "#c2410c", "#7c3aed"]
-FEATURE_COLORS = {"faithfulness": "#15803d", "completeness": "#0e7490", "cross_agreement": "#1d4ed8",
+FEATURE_COLORS = {"faithfulness": "#15803d", "judge": "#7c3aed", "completeness": "#0e7490", "cross_agreement": "#1d4ed8",
                   "context_relevance": "#a16207", "answer_relevance": "#64748b"}
 FEATURE_HELP = {
     "faithfulness": "Share of the answer's claims that one of the system's own retrieved passages supports (NLI).",
+    "judge": ("An LLM judge (Qwen, a different family from both vendors' models) reads both answers and both sets of "
+              "passages and scores each answer 1-10 on meaning: correct, answers the question, declines instead of "
+              "guessing. Run twice with the answers swapped; scores averaged."),
     "completeness": "Share of all verified facts (claims any system backed with its sources) that this answer also states.",
     "cross_agreement": "Share of its claims that the other system's answer also makes, minus contradictions (NLI).",
     "context_relevance": "How closely the retrieved passages match the question (embedding similarity, rescaled).",
@@ -45,6 +48,32 @@ PRESET_LABELS = {"dsib_bucket3": "D-SIB capital buffer", "forex_alert": "Forex A
 
 def _esc(s: str) -> str:
     return html.escape(s or "")
+
+
+def _initials(name: str) -> str:
+    parts = [w for w in name.replace("-", " ").split() if w[:1].isalnum()]
+    return "".join(w[0] for w in parts[:2]).upper() or "?"
+
+
+def _avatar(name: str, color: str, size: int = 40) -> str:
+    return (f'<span class="rg-av" style="background:{color};width:{size}px;height:{size}px;'
+            f'font-size:{size * 0.38:.0f}px">{_esc(_initials(name))}</span>')
+
+
+def _ring(value: float, color: str, text: str, sub: str, size: int = 104) -> str:
+    r = 42
+    c = 2 * 3.14159 * r
+    v = max(0.0, min(1.0, value))
+    return (f'<div class="rg-ring"><svg width="{size}" height="{size}" viewBox="0 0 100 100">'
+            f'<circle cx="50" cy="50" r="{r}" fill="none" stroke="#eef2f7" stroke-width="9"/>'
+            f'<circle cx="50" cy="50" r="{r}" fill="none" stroke="{color}" stroke-width="9" stroke-linecap="round" '
+            f'stroke-dasharray="{c * v:.1f} {c:.1f}" transform="rotate(-90 50 50)"/>'
+            f'<text x="50" y="54" text-anchor="middle" font-size="21" font-weight="700" fill="#0f172a">{text}</text>'
+            f'</svg><div class="rg-ringsub">{sub}</div></div>')
+
+
+def _hcolor(h: float) -> str:
+    return "#16a34a" if h < 0.2 else "#d97706" if h < 0.5 else "#dc2626"
 
 
 @st.cache_data(show_spinner=False)
@@ -98,11 +127,12 @@ def _vendors(cfg: dict) -> list[dict]:
                 live.append({"name": ep["name"], "url": ep["url"], "color": color})
             status = ('<span class="rg-dot on"></span>online' if info else '<span class="rg-dot"></span>offline')
             st.markdown(
-                f'<div class="rg-vendor" style="border-top:5px solid {color if info else "#9ca3af"}">'
-                f'<div class="rg-vtop"><span class="rg-vlabel">Vendor {chr(65 + i)}</span>'
-                f'<span class="rg-muted">{status}</span></div>'
-                f'<div class="rg-vname">{_esc(ep.get("name", "Pipeline"))}</div>'
-                f'<div class="rg-muted">{_esc((info or {}).get("description", "Start it with run_rags.bat"))}</div>'
+                f'<div class="rg-vendor" style="--acc:{color if info else "#9ca3af"}">'
+                f'<div class="rg-vtop"><div class="rg-vid">{_avatar(ep.get("name", "Pipeline"), color if info else "#9ca3af", 46)}'
+                f'<div><span class="rg-vlabel">Vendor {chr(65 + i)}</span>'
+                f'<div class="rg-vname">{_esc(ep.get("name", "Pipeline"))}</div></div></div>'
+                f'<span class="rg-status">{status}</span></div>'
+                f'<div class="rg-vdesc">{_esc((info or {}).get("description", "Start it with run_rags.bat"))}</div>'
                 + (f'<div class="rg-chips"><span>{_esc(str(info.get("retriever")))} retrieval</span>'
                    f'<span>top-{_esc(str(info.get("top_k")))} passages</span>'
                    f'<span>{_esc(str(info.get("model")))}</span></div>'
@@ -134,7 +164,9 @@ def _live_card(slot, name: str, color: str, state: dict) -> None:
     if s["err"]:
         body, chip = f'<div class="rg-err">{_esc(s["err"])}</div>', ("failed", "#b91c1c")
     elif s["resp"] is None:
-        body, chip = '<div class="rg-muted"><i>retrieving passages and generating…</i></div>', ("waiting", "#6b7280")
+        body = ('<div class="rg-typing"><span></span><span></span><span></span></div>'
+                '<div class="rg-muted">retrieving passages and generating…</div>')
+        chip = ("thinking", "#64748b")
     else:
         r = s["resp"]
         meta = r.get("meta", {})
@@ -143,55 +175,108 @@ def _live_card(slot, name: str, color: str, state: dict) -> None:
                 f'<div class="rg-muted">{len(r.get("contexts", []))} passages · {meta.get("roundtrip_s", "?")}s'
                 f'{" · cached" if meta.get("cached") else ""}</div>')
         chip = ("answered", "#15803d")
-    slot.markdown(f'<div class="rg-card" style="border-top:5px solid {color}"><div class="rg-head"><b>{_esc(name)}</b>'
+    slot.markdown(f'<div class="rg-card" style="--acc:{color}"><div class="rg-head">'
+                  f'<span class="rg-vid">{_avatar(name, color, 32)}<b>{_esc(name)}</b></span>'
                   f'<span class="rg-chip" style="background:{chip[1]}">{chip[0]}</span></div>{body}</div>',
                   unsafe_allow_html=True)
 
 
 # ------------------------------------------------------------------ results
 
-def _meter(value: float, good_low: bool = True) -> str:
-    color = ("#15803d" if value < 0.2 else "#b45309" if value < 0.5 else "#b91c1c") if good_low else \
-            ("#15803d" if value >= 0.6 else "#b45309" if value >= 0.4 else "#b91c1c")
+def _meter(value: float | None, good_low: bool = True) -> str:
+    if value is None:
+        return '<div class="rg-meter na"></div>'
+    color = ("#16a34a" if value < 0.2 else "#d97706" if value < 0.5 else "#dc2626") if good_low else \
+            ("#16a34a" if value >= 0.6 else "#d97706" if value >= 0.4 else "#dc2626")
     return (f'<div class="rg-meter"><div style="width:{max(value, 0.02) * 100:.0f}%;background:{color}"></div></div>')
 
 
-def _scorecards(report: dict, colors: dict) -> None:
-    rk, P = report["ranking"], report["pipelines"]
+def _verdict_hero(report: dict, colors: dict) -> None:
+    rk, P, J = report["ranking"], report["pipelines"], report.get("judge")
+    top = rk[0]
+    if report.get("close_call"):
+        kind, eyebrow = "warn", "CrossCheck verdict · too close to call"
+        title = f"No clear winner: trust scores differ by only {report['margin']:.2f}"
+        sub = "Both answers hold up about equally well. Read the differences below before relying on either."
+    else:
+        kind, eyebrow = "good", "CrossCheck verdict"
+        title = f"Trust {top} for this question"
+        sub = (f"Trust {P[top]['trust']:.2f} vs {P[rk[1]]['trust']:.2f} · "
+               f"hallucinated {P[top]['hallucination'] * 100:.0f}% vs {P[rk[1]]['hallucination'] * 100:.0f}%")
     if report.get("out_of_scope"):
         decl = [n for n in rk if P[n]["declined"]]
-        head = ("Neither knowledge base covers this question. The right behaviour is to decline"
-                + (f": {', '.join(decl)} did." if decl else ", and neither system did."))
-        st.markdown(f'<div class="rg-banner warn">{_esc(head)}</div>', unsafe_allow_html=True)
-    elif report.get("close_call"):
-        st.markdown(f'<div class="rg-banner">Too close to call: the trust scores differ by only '
-                    f'{report["margin"]:.2f}. Review both answers.</div>', unsafe_allow_html=True)
-    else:
-        st.markdown(f'<div class="rg-banner good">Trust <b>{_esc(rk[0])}</b> for this question</div>',
-                    unsafe_allow_html=True)
+        sub = ("Neither knowledge base covers this question, so the right behaviour is to decline: "
+               + (f"{', '.join(decl)} did." if decl else "neither vendor did.")) + " " + sub
+    judge_line = ""
+    if J:
+        if J.get("winner"):
+            judge_line = (f'<div class="rg-hjudge"><b>Judge</b> (read both answers for meaning, in both orders): '
+                          f'prefers <b>{_esc(J["winner"])}</b>. {_esc(J.get("reason", ""))}</div>')
+        else:
+            judge_line = ('<div class="rg-hjudge"><b>Judge</b>: no consistent preference (its pick changed when the '
+                          'answers were swapped), counted as a tie.</div>')
+    st.markdown(f'<div class="rg-vhero {kind}" style="--acc:{colors[top]}">'
+                f'<div class="rg-vh-l">{_avatar(top, colors[top], 58) if kind == "good" else ""}</div>'
+                f'<div><div class="rg-eyebrow2">{eyebrow}</div><div class="rg-vh-title">{_esc(title)}</div>'
+                f'<div class="rg-vh-sub">{_esc(sub)}</div>{judge_line}</div></div>', unsafe_allow_html=True)
+
+
+def _scorecards(report: dict, colors: dict) -> None:
+    rk, P, J = report["ranking"], report["pipelines"], report.get("judge")
+    _verdict_hero(report, colors)
     cols = st.columns(len(rk))
     for i, (c, n) in enumerate(zip(cols, rk)):
         p = P[n]
         h = p["hallucination"]
         feats = "".join(
-            f'<div class="rg-frow"><span>{FEATURE_LABELS[f]}</span>{_meter(p["features"][f], good_low=False)}'
-            f'<b>{p["features"][f]:.2f}</b></div>' for f in FEATURES)
+            f'<div class="rg-frow" title="{_esc(FEATURE_HELP[f])}"><span>{FEATURE_LABELS[f]}</span>'
+            f'{_meter(p["features"].get(f), good_low=False)}'
+            f'<b>{"n/a" if p["features"].get(f) is None else format(p["features"][f], ".2f")}</b></div>' for f in FEATURES)
         cnt = p["counts"]
         pills = " ".join(f'<span class="rg-pill" style="background:{LABEL_STYLE[k][0]}">{cnt[k]} {LABEL_STYLE[k][2].lower()}</span>'
                          for k in LABEL_STYLE if cnt.get(k))
-        note = "declined to answer" if p["declined"] else f"{p['n_claims']} claims checked"
+        bad = cnt.get("unsupported", 0) + cnt.get("contradicted", 0)
+        if p["declined"]:
+            hnote = "declined to answer: nothing to hallucinate"
+        else:
+            hnote = f"{bad} of {p['n_claims']} claims not backed by its own sources"
+        jerr = (J or {}).get("errors", {}).get(n) or []
+        jtxt = ""
+        if J:
+            jtxt = (f'<div class="rg-jscore">Judge score <b>{J["score"][n]:.1f}/10</b>'
+                    + (f' · flagged {len(jerr)} wrong or unbacked statement{"s" if len(jerr) != 1 else ""}' if jerr else
+                       " · no errors flagged") + "</div>")
+            if jerr:
+                jtxt += '<ul class="rg-jerr">' + "".join(f"<li>{_esc(e)}</li>" for e in jerr) + "</ul>"
+        tr_txt = f"{p['trust']:.2f}"
         c.markdown(
-            f'<div class="rg-score" style="border-top:6px solid {colors[n]}">'
-            f'<div class="rg-vtop"><span class="rg-rankb">#{i + 1}</span><span class="rg-muted">{_esc(p["meta"].get("model", ""))}</span></div>'
-            f'<div class="rg-vname">{_esc(n)}</div>'
-            f'<div class="rg-kpis"><div><div class="rg-big">{p["trust"]:.2f}</div><div class="rg-muted">trust score</div></div>'
-            f'<div><div class="rg-big" style="color:{"#15803d" if h < 0.2 else "#b45309" if h < 0.5 else "#b91c1c"}">{h * 100:.0f}%</div>'
-            f'<div class="rg-muted">hallucinated · {note}</div></div></div>'
-            f'{_meter(h)}<div style="margin:6px 0 10px 0">{pills}</div>{feats}</div>', unsafe_allow_html=True)
+            f'<div class="rg-score{" win" if i == 0 and not report.get("close_call") else ""}" style="--acc:{colors[n]}">'
+            f'<div class="rg-vtop"><span class="rg-vid">{_avatar(n, colors[n], 40)}<span>'
+            f'<div class="rg-vname">{_esc(n)}</div><div class="rg-muted">{_esc(p["meta"].get("model", ""))}</div></span></span>'
+            f'<span class="rg-rankb">#{i + 1}</span></div>'
+            f'<div class="rg-rings">{_ring(p["trust"], colors[n], tr_txt, "trust score")}'
+            f'{_ring(h, _hcolor(h), f"{h * 100:.0f}%", "hallucinated")}</div>'
+            f'<div class="rg-hnote">{_esc(hnote)}</div>'
+            f'<div style="margin:6px 0 10px 0">{pills}</div>{jtxt}'
+            f'<div class="rg-fhead">Ranking features</div>{feats}</div>', unsafe_allow_html=True)
+
+
+def _differences(report: dict, colors: dict) -> None:
+    J = report.get("judge")
+    if not J or not J.get("differences"):
+        return
+    names = list(report["pipelines"])
+    head = "".join(f'<div class="rg-dcol" style="color:{colors[n]}">{_esc(n)}</div>' for n in names)
+    rows = "".join(
+        '<div class="rg-drow"><div class="rg-dpoint">' + _esc(d.get("point", "")) + "</div>"
+        + "".join(f'<div class="rg-dcell" style="border-color:{colors[n]}">{_esc(d.get(n, ""))}</div>' for n in names)
+        + "</div>" for d in J["differences"])
+    st.markdown(f'<div class="rg-diff"><div class="rg-drow rg-dh"><div></div>{head}</div>{rows}</div>',
+                unsafe_allow_html=True)
 
 
 def _claims_column(name: str, p: dict, color: str) -> None:
-    st.markdown(f'<div class="rg-dhead" style="border-left:6px solid {color}">{_esc(name)}</div>', unsafe_allow_html=True)
+    st.markdown(f'<div class="rg-dhead">{_avatar(name, color, 30)}{_esc(name)}</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="rg-answer">{_esc(p["answer_clean"])}</div>', unsafe_allow_html=True)
     if p["declined"]:
         st.markdown('<div class="rg-muted">No factual claims: the system said its sources do not cover the question.</div>',
@@ -228,7 +313,8 @@ def _how_scored(report: dict, colors: dict) -> None:
     for f in FEATURES:
         row = {"Feature": FEATURE_LABELS[f], "Weight": f"{w[f]:.2f}"}
         for n in rk:
-            row[n] = f'{P[n]["features"][f]:.2f} → +{P[n]["contrib"][f]:.3f}'
+            v, cb = P[n]["features"].get(f), P[n]["contrib"].get(f)
+            row[n] = "n/a (left out, weights renormalised)" if v is None else f"{v:.2f} → +{cb:.3f}"
         rows.append(row)
     rows.append({"Feature": "Trust score", "Weight": "1.00", **{n: f'{P[n]["trust"]:.3f}' for n in rk}})
     st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
@@ -239,7 +325,7 @@ def _how_scored(report: dict, colors: dict) -> None:
             f'title="{FEATURE_LABELS[f]}: {P[n]["features"][f]:.2f} x {w[f]:.2f}">'
             f'{P[n]["contrib"][f]:.2f}</div>' if P[n]["contrib"][f] >= 0.04 else
             f'<div class="rg-seg" style="width:{P[n]["contrib"][f] * 100:.2f}%;background:{FEATURE_COLORS[f]}"></div>'
-            for f in FEATURES if P[n]["contrib"][f] > 0)
+            for f in FEATURES if (P[n]["contrib"].get(f) or 0) > 0)
         bars += (f'<div class="rg-brow"><div class="rg-bname" style="border-left:5px solid {colors[n]}">{_esc(n)}</div>'
                  f'<div class="rg-btrack">{segs}</div><div class="rg-bval">{P[n]["trust"]:.2f}</div></div>')
     legend = "".join(f'<span><i style="background:{FEATURE_COLORS[f]}"></i>{FEATURE_LABELS[f]} '
@@ -248,7 +334,8 @@ def _how_scored(report: dict, colors: dict) -> None:
     st.markdown(
         "<div class='rg-muted'>Each answer is split into short factual claims. A DeBERTa-v3-large NLI model checks "
         "every claim against the passages that system itself retrieved, and against the other system's answer; "
-        "claims the NLI cannot confirm get a second opinion from an LLM that reads the same passages. "
+        "claims the NLI cannot confirm confidently get a second opinion from an LLM that reads the same passages. "
+        "Separately, an LLM judge compares the two answers for meaning, in both orders. "
         "Hallucination rate = (contradicted + unsupported + ½ × not-in-sources) ÷ claims. Weights are fixed in "
         "configs/default.yaml and were not tuned on the demo questions. "
         + " ".join(f"<b>{FEATURE_LABELS[f]}:</b> {FEATURE_HELP[f]}" for f in FEATURES) + "</div>",
@@ -263,7 +350,14 @@ def _report_md(report: dict) -> str:
     for i, n in enumerate(rk, 1):
         p = P[n]
         lines.append(f"| {i} | {n} | {p['trust']:.2f} | {p['hallucination'] * 100:.0f}% | {p['n_claims']} | "
-                     + " | ".join(f"{p['features'][f]:.2f}" for f in FEATURES) + " |")
+                     + " | ".join("n/a" if p["features"].get(f) is None else f"{p['features'][f]:.2f}" for f in FEATURES)
+                     + " |")
+    J = report.get("judge")
+    if J:
+        pref = f"Preferred: {J.get('winner') or 'no consistent preference'}. {J.get('reason', '')}"
+        lines += ["", "## Judge (meaning)", "", pref, ""]
+        for d in J.get("differences", []):
+            lines.append(f"- **{d.get('point', '')}**: " + "; ".join(f"{n}: {d.get(n, '')}" for n in rk))
     for n in rk:
         p = P[n]
         lines += ["", f"## {n}", "", p["answer_clean"], ""]
@@ -281,7 +375,10 @@ def render_rag(cfg: dict) -> None:
         '<div class="rg-htitle">Which RAG assistant should your compliance team trust?</div>'
         '<div class="rg-hsub">Two vendors built AI assistants on the same RBI and SEBI documents. Ask them anything. '
         'CrossCheck ranks the answers and marks every claim that is not backed by the vendor\'s own sources. It needs '
-        'no answer key and never sees inside the vendors\' systems.</div></div>', unsafe_allow_html=True)
+        'no answer key and never sees inside the vendors\' systems.</div>'
+        '<div class="rg-hsteps"><span><b>1</b>Both vendors answer live</span><span><b>2</b>Every claim checked '
+        'against the vendor\'s own sources</span><span><b>3</b>A judge compares the answers for meaning</span>'
+        '<span><b>4</b>Ranked, with hallucinations flagged</span></div></div>', unsafe_allow_html=True)
 
     live = _vendors(cfg)
     colors = {e["name"]: e["color"] for e in live}
@@ -337,6 +434,10 @@ def render_rag(cfg: dict) -> None:
 
     st.markdown('<div class="rg-step">Verdict</div>', unsafe_allow_html=True)
     _scorecards(report, colors)
+    if (report.get("judge") or {}).get("differences"):
+        st.markdown('<div class="rg-step">Where the answers differ</div>', unsafe_allow_html=True)
+        st.caption("Points where the two answers say different things, as found by the judge.")
+        _differences(report, colors)
 
     gold = next((x for x in key.values() if x["q"].strip() == report["question"].strip()), None)
     if gold:
@@ -375,9 +476,9 @@ def render_rag_results() -> None:
         "the key; we then graded each answer against it.")
     acc = s["accuracy"]
     tiles = [
-        (f"{s.get('clear_wrong', 0)} / {s['decisive_questions']} wrong picks",
-         (f"on the {s['decisive_questions']} questions where only one vendor was right: {s.get('clear_correct', 0)} "
-          f"ranked correctly, {s.get('close_calls', 0)} flagged as too close to call")),
+        (f"{s.get('clear_correct', 0)} / {s['decisive_questions']} right picks",
+         (f"questions where only one vendor was right and CrossCheck clearly ranked it first "
+          f"({s.get('close_calls', 0)} flagged too close to call, {s.get('clear_wrong', 0)} wrong)")),
         (" vs ".join(f"{acc[n] * 100:.0f}%" for n in names), "answers correct: " + " vs ".join(names)),
         (f"{s['mean_halluc_correct'] * 100:.0f}% vs {s['mean_halluc_wrong'] * 100:.0f}%",
          "mean hallucination score of correct vs wrong answers"),
@@ -388,9 +489,11 @@ def render_rag_results() -> None:
         f'<div class="rg-ktile"><div class="rg-big">{_esc(v)}</div><div class="rg-muted">{_esc(t)}</div></div>'
         for v, t in tiles) + "</div>", unsafe_allow_html=True)
 
-    v1p = ROOT / "results" / "rag" / "summary_v1.json"
-    if v1p.exists():
-        v1 = json.loads(v1p.read_text(encoding="utf-8"))
+    versions = [("v1: NLI only, 4 features", "summary_v1.json"),
+                ("v2: + completeness, + LLM second opinion", "summary_v2.json")]
+    earlier = [(lbl, json.loads((ROOT / "results" / "rag" / f).read_text(encoding="utf-8")))
+               for lbl, f in versions if (ROOT / "results" / "rag" / f).exists()]
+    if earlier:
         def _it(name, x):
             return {"Scorer": name,
                     "Correct vendor clearly first": f"{x.get('clear_correct', '?')} / {x['decisive_questions']}",
@@ -398,9 +501,9 @@ def render_rag_results() -> None:
                     "AUROC (trust vs correct)": f"{x['auroc_trust_vs_correct']:.2f}",
                     "Hallucination: correct vs wrong answers":
                         f"{x['mean_halluc_correct'] * 100:.0f}% vs {x['mean_halluc_wrong'] * 100:.0f}%"}
-        it = pd.DataFrame([_it("v1: NLI only, 4 features", v1),
-                           _it("v2: + completeness, + LLM second opinion", s)])
-        st.markdown("**Iteration.** The first version of the scorer failed on incomplete answers; what we changed and the effect:")
+        it = pd.DataFrame([_it(lbl, x) for lbl, x in earlier]
+                          + [_it("v3 (current): + meaning-based judge, both orders", s)])
+        st.markdown("**Iteration.** Each version of the scorer, on the same questions:")
         st.dataframe(it, hide_index=True, use_container_width=True)
 
     per_q = []
@@ -426,8 +529,11 @@ def render_rag_results() -> None:
             "- **Iteration.** v1 of the scorer (NLI only, four features) picked the correct vendor in only half of "
             "the decisive questions: the weaker vendor gave short, true but incomplete answers, and the NLI model missed "
             "facts inside long list-style passages. v2 added the completeness feature and an LLM second opinion for "
-            "claims the NLI could not confirm. Both versions were scored on the same 13 questions, so v2 is not an "
-            "independent test; a held-out question set is the next step.\n"
+            "claims the NLI could not confirm, but still left half the decisive questions as ties. v3 added an LLM "
+            "judge (Qwen, a different family from both vendors) that compares the two answers for meaning, run in both "
+            "orders to cancel position bias. All versions were scored on the same 13 questions, so this is not an "
+            "independent test; a held-out question set is the next step. The judge may use general knowledge to flag "
+            "clearly false statements, so it is one weighted input, not the verdict on its own.\n"
             "- **Vendors.** Vendor A: hybrid BM25 + dense retrieval, 6 passages, grounded prompt, GPT-OSS 120B. "
             "Vendor B: dense retrieval, 2 short passages, permissive prompt, ALLaM 7B. Same document store.\n"
             "- **Grading.** An answer is correct if it contains every required fact from the answer key "

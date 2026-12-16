@@ -123,14 +123,18 @@ rag:
   max_claims: 6
   entail_threshold: 0.5
   contra_threshold: 0.5
-  # Trust score = weighted sum of these five features (all in [0, 1]). v2 (after the first answer-key run, see
-  # results/rag): added completeness and the LLM second opinion; weights fixed before the v2 validation run.
+  # Trust score = weighted sum of these six features (all in [0, 1]); a feature that does not apply to a question
+  # is left out and the rest renormalised. v3 (after the v2 answer-key run) added the meaning-based judge.
   weights:
-    faithfulness: 0.40        # share of claims backed by the pipeline's OWN retrieved passages (NLI, then LLM)
-    completeness: 0.25        # share of all verified facts (grounded by any pipeline) that this answer states
-    cross_agreement: 0.15     # share of claims the other pipeline(s) also state (NLI), minus contradictions
-    context_relevance: 0.10   # how on-topic the retrieved passages are (bge cosine, rescaled)
-    answer_relevance: 0.10    # how on-topic the answer is (bge cosine, rescaled)
+    faithfulness: 0.30        # share of claims backed by the pipeline's OWN retrieved passages (NLI, then LLM)
+    judge: 0.30               # pairwise LLM judge on meaning, both answer orders averaged (score 1-10 rescaled)
+    completeness: 0.15        # share of all verified facts (grounded by any pipeline) that this answer states
+    cross_agreement: 0.10     # share of claims the other pipeline(s) also state (NLI), minus contradictions
+    context_relevance: 0.075  # how on-topic the retrieved passages are (bge cosine, rescaled)
+    answer_relevance: 0.075   # how on-topic the answer is (bge cosine, rescaled)
+  judge: qwen                # not GPT-OSS: vendor A runs on GPT-OSS and models favour their own family
+  judge_passage_chars: 1200
+  nli_trust: 0.8             # NLI support below this (but above entail_threshold) is re-checked by the LLM
   llm_verifier: qwen          # second opinion for claims the NLI could not confirm (null to disable)
   cosine_floor: 0.40          # rescale cosine to [0,1]: (cos - floor) / (ceil - floor)
   cosine_ceil: 0.85

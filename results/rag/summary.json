@@ -5,12 +5,12 @@
   "RegBot Pro": 1.0
  },
  "decisive_questions": 8,
- "crosscheck_picked_correct": 7,
- "clear_correct": 4,
- "close_calls": 4,
+ "crosscheck_picked_correct": 8,
+ "clear_correct": 8,
+ "close_calls": 0,
  "clear_wrong": 0,
- "auroc_trust_vs_correct": 0.7951388888888888,
- "auroc_low_halluc_vs_correct": 0.71875,
- "mean_halluc_correct": 0.04627777777777778,
- "mean_halluc_wrong": 0.4125
+ "auroc_trust_vs_correct": 0.9305555555555556,
+ "auroc_low_halluc_vs_correct": 0.6944444444444444,
+ "mean_halluc_correct": 0.08333333333333333,
+ "mean_halluc_wrong": 0.395875
 }

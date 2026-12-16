@@ -59,7 +59,7 @@ def main() -> None:
         for i, item in enumerate(key, 1):
             t0 = time.time()
             rep = run(item["q"], cfg["rag"]["endpoints"], cfg)
-            for n, p in rep["pipelines"].items():
+            for p in rep["pipelines"].values():
                 p["correct"] = grade(item, p["answer"])
                 p.pop("contexts", None)
             rep["key"] = item
@@ -67,13 +67,7 @@ def main() -> None:
             verdict = {n: p["correct"] for n, p in rep["pipelines"].items()}
             print(f"[{i}/{len(key)}] {time.time() - t0:.0f}s  #1={rep['ranking'][0]}  correct={verdict}  "
                   f"out_of_scope={rep.get('out_of_scope')}", flush=True)
-            for n, p in rep["pipelines"].items():
-                rows.append({"qid": item["id"], "question": item["q"], "answerable": item.get("answerable", True),
-                             "pipeline": n, "rank": rep["ranking"].index(n) + 1, "correct": p["correct"],
-                             "trust": p["trust"], "hallucination": p["hallucination"], "n_claims": p["n_claims"],
-                             "declined": p["declined"], "out_of_scope": rep.get("out_of_scope", False),
-                             **{f: p["features"].get(f) for f in FEATURES},
-                             **{f"n_{k}": v for k, v in p["counts"].items()}})
+            rows += [_row(item, rep, n, p) for n, p in rep["pipelines"].items()]
     summarise(pd.DataFrame(rows))
 
 

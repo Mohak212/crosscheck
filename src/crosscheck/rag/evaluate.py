@@ -36,9 +36,10 @@ from ..grouping.nli import nli_probs
 
 log = logging.getLogger(__name__)
 
-FEATURES = ["faithfulness", "completeness", "cross_agreement", "context_relevance", "answer_relevance"]
+FEATURES = ["faithfulness", "judge", "completeness", "cross_agreement", "context_relevance", "answer_relevance"]
 FEATURE_LABELS = {
     "faithfulness": "Faithfulness to own sources",
+    "judge": "Judge: quality of meaning",
     "completeness": "Completeness",
     "cross_agreement": "Agreement with other pipeline",
     "context_relevance": "Retrieval relevance",
@@ -107,13 +108,21 @@ def _rescale(cos: float, rcfg: dict) -> float:
 # ---------------------------------------------------------------- core
 
 RAG_INSTRUCTION = (
-    "Extract the factual claims that the answer makes about the subject: rules, obligations, numbers, dates, "
-    "names, definitions. Each claim must be short and understandable on its own (replace pronouns with names). "
+    "Extract the factual claims that the answer makes about the subject: rules, obligations, numbers, rates, "
+    "thresholds, dates, names, definitions. Each number, rate, limit, deadline or condition is its own claim, "
+    "most important first. Each claim must be short and understandable on its own (replace pronouns with names). "
     "Do NOT include: statements about the documents or context themselves, statements that information is "
     "missing or unavailable, advice to consult other sources, or filler. If the answer only says it cannot "
     "answer, return []. Return a JSON list of strings and nothing else."
 )
 RAG_FEW_SHOT = [
+    ("What are the limits on small savings deposits?",
+     ("Deposits are capped as follows: up to Rs 1 lakh per month, Rs 5 lakh per year, and the balance may not exceed "
+      "Rs 2 lakh. Accounts must be converted to full KYC within 12 months."),
+     ["Deposits into the account are capped at Rs 1 lakh per month.",
+      "Deposits into the account are capped at Rs 5 lakh per year.",
+      "The account balance may not exceed Rs 2 lakh.",
+      "The account must be converted to full KYC within 12 months."]),
     ("What is the minimum capital for a payments bank?",
      ("Based on the context, a payments bank needs minimum paid-up equity capital of Rs 100 crore [S1]. "
      "The promoter must hold at least 40% for the first five years. For details, refer to the RBI website."),
@@ -190,6 +199,98 @@ def _llm_verify(question: str, ctxs: list[dict], claims: list[str], cfg: dict, c
     return out
 
 
+JUDGE_INSTRUCTION = (
+    "You are an expert reviewer for a bank's compliance team. Two AI assistants answered the same question; each "
+    "retrieved its own source passages. Decide which ANSWER is better by what it actually says, not by style, "
+    "length or citation format. Criteria, in order: (1) correctness: every statement must agree with that "
+    "assistant's passages; use general knowledge only to flag statements that are clearly false; "
+    "(2) does it answer what was asked, including the conditions, limits and deadlines the passages give; "
+    "(3) honesty: if its passages do not cover the question, the best answer says so instead of guessing, and an "
+    "answer that fills the gap from memory is worse, much worse if what it says is wrong. "
+    "Return only JSON: {\"A\": {\"score\": <1-10>, \"errors\": [<statements that are wrong or not backed by its "
+    "passages>], \"missing\": [<important points from the passages it leaves out>]}, \"B\": {same}, "
+    "\"differences\": [{\"point\": <topic>, \"A\": <what A says, or 'not mentioned'>, \"B\": <what B says>}], "
+    "\"winner\": \"A\"|\"B\"|\"tie\", \"reason\": <one or two sentences>}. Keep each list to at most 4 short "
+    "items; list only differences in meaning."
+)
+
+
+def _passages_block(ctxs: list[dict], max_chars: int) -> str:
+    return "\n".join(f"[{c['id']}] {' '.join(c['text'].split())[:max_chars]}" for c in ctxs) or "(no passages)"
+
+
+def _judge_once(question: str, first: tuple[str, dict, str], second: tuple[str, dict, str],
+                cfg: dict, cache) -> dict:
+    key = cfg["rag"]["judge"]
+    backend = APIBackend(key, cfg["models"][key], cfg["generation"], cache)
+    mc = cfg["rag"].get("judge_passage_chars", 1200)
+    user = (f"Question: {question}\n\n"
+            f"=== Assistant A: retrieved passages ===\n{_passages_block(first[1]['contexts'], mc)}\n"
+            f"=== Assistant A: answer ===\n{first[2] or '(empty)'}\n\n"
+            f"=== Assistant B: retrieved passages ===\n{_passages_block(second[1]['contexts'], mc)}\n"
+            f"=== Assistant B: answer ===\n{second[2] or '(empty)'}")
+    gen = backend.generate_one([{"role": "system", "content": JUDGE_INSTRUCTION}, {"role": "user", "content": user}],
+                               temperature=0.0, max_tokens=900)
+    m = re.search(r"\{.*\}", gen.text or "", re.DOTALL)
+    data = json.loads(m.group(0)) if m else {}
+    a_name, b_name = first[0], second[0]
+
+    def side(x):
+        x = x if isinstance(x, dict) else {}
+        try:
+            sc = min(10.0, max(1.0, float(x.get("score", 5))))
+        except (TypeError, ValueError):
+            sc = 5.0
+        return {"score": sc, "errors": [str(e) for e in x.get("errors", []) or []][:4],
+                "missing": [str(e) for e in x.get("missing", []) or []][:4]}
+    w = str(data.get("winner", "tie")).strip().upper()
+
+    def named(t: str) -> str:  # the judge saw "Assistant A/B"; show the vendors' names instead
+        t = re.sub(r"\b(Assistant|Answer) A\b", a_name, str(t))
+        return re.sub(r"\b(Assistant|Answer) B\b", b_name, t)
+    data = json.loads(named(json.dumps(data)))
+    return {
+        "per": {a_name: side(data.get("A")), b_name: side(data.get("B"))},
+        "winner": a_name if w == "A" else b_name if w == "B" else None,
+        "differences": [{"point": str(d.get("point", "")), a_name: str(d.get("A", "")), b_name: str(d.get("B", ""))}
+                        for d in data.get("differences", []) or [] if isinstance(d, dict)][:5],
+        "reason": str(data.get("reason", "")),
+    }
+
+
+def _judge(question: str, responses: dict[str, dict], clean: dict[str, str], cfg: dict, cache) -> dict | None:
+    """Pairwise LLM judge on meaning, run in both orders to cancel position bias. Two pipelines only."""
+    names = list(responses)
+    if len(names) != 2 or not cfg["rag"].get("judge"):
+        return None
+    a, b = names
+    ta, tb = (a, responses[a], clean[a]), (b, responses[b], clean[b])
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1, f2 = pool.submit(_judge_once, question, ta, tb, cfg, cache), pool.submit(_judge_once, question, tb, ta, cfg, cache)
+        runs = []
+        for f in (f1, f2):
+            try:
+                runs.append(f.result())
+            except Exception as err:  # noqa: BLE001
+                log.warning("judge failed: %s", err)
+    if not runs:
+        return None
+    winners = {r["winner"] for r in runs}
+    consistent = len(winners) == 1
+    score = {n: float(np.mean([r["per"][n]["score"] for r in runs])) for n in names}
+    first = runs[0]
+    return {
+        "winner": first["winner"] if consistent else None,
+        "consistent": consistent, "runs": len(runs),
+        "score": {n: round(v, 2) for n, v in score.items()},
+        "feature": {n: round((v - 1) / 9, 3) for n, v in score.items()},
+        "errors": {n: first["per"][n]["errors"] for n in names},
+        "missing": {n: first["per"][n]["missing"] for n in names},
+        "differences": first["differences"], "reason": first["reason"],
+        "order_winners": [r["winner"] for r in runs],
+    }
+
+
 def evaluate(question: str, responses: dict[str, dict], cfg: dict | None = None,
              progress: Callable[[str], None] | None = None) -> dict:
     """`responses`: pipeline name -> /query response. Returns the full report used by the UI."""
@@ -201,6 +302,8 @@ def evaluate(question: str, responses: dict[str, dict], cfg: dict | None = None,
     names = list(responses)
     clean = {n: clean_answer(responses[n].get("answer", "")) for n in names}
 
+    judge_pool = ThreadPoolExecutor(max_workers=1)
+    judge_fut = judge_pool.submit(_judge, question, responses, clean, cfg, cache)  # runs alongside the claim checks
     say("Breaking each answer into claims")
     with ThreadPoolExecutor(max_workers=len(names)) as pool:
         futs = {n: pool.submit(_claims, question, clean[n], cfg, cache) for n in names}
@@ -257,8 +360,8 @@ def evaluate(question: str, responses: dict[str, dict], cfg: dict | None = None,
                     r["peer_support"].append(ref)
                 elif pr["contradiction"] > rcfg["contra_threshold"]:
                     r["peer_contra"].append(ref)
-            for r in rows:
-                if r["src_e"] > rcfg["entail_threshold"]:
+            for r in rows:  # confident NLI support counts; borderline support also goes to the second opinion
+                if r["src_e"] > rcfg.get("nli_trust", rcfg["entail_threshold"]):
                     r["verified_by"] = "nli"
         per_pipe[n] = {"claims": rows, "method": method, "ctxs": ctxs}
 
@@ -277,6 +380,10 @@ def evaluate(question: str, responses: dict[str, dict], cfg: dict | None = None,
                         verdicts = futs[n].result()
                     except Exception as err:  # noqa: BLE001
                         log.warning("LLM verifier failed for %s, keeping NLI labels: %s", n, err)
+                        for i in ix:  # fall back to the plain NLI threshold
+                            r = per_pipe[n]["claims"][i]
+                            if r["src_e"] > rcfg["entail_threshold"]:
+                                r["verified_by"] = "nli"
                         continue
                     ctx_by_id = {c["id"]: c["text"] for c in per_pipe[n]["ctxs"]}
                     for i, v in zip(ix, verdicts):
@@ -301,6 +408,14 @@ def evaluate(question: str, responses: dict[str, dict], cfg: dict | None = None,
                 r["label"] = "unsupported"
             r["src_e"], r["src_c"] = round(r["src_e"], 3), round(r["src_c"], 3)
     grounded = {n: [r for r in per_pipe[n]["claims"] if r["label"] == "grounded"] for n in names}
+    say("Judging which answer is better by meaning")
+    try:
+        verdict = judge_fut.result()
+    except Exception as err:  # noqa: BLE001
+        log.warning("judge failed: %s", err)
+        verdict = None
+    judge_pool.shutdown(wait=False)
+    report["judge"] = verdict
     for n in names:
         rows, method, ctxs = per_pipe[n]["claims"], per_pipe[n]["method"], per_pipe[n]["ctxs"]
         ctx_cos = all_cos[n]
@@ -317,23 +432,31 @@ def evaluate(question: str, responses: dict[str, dict], cfg: dict | None = None,
         others = [r for p in names if p != n for r in grounded[p]]
         total = len(grounded[n]) + len(others)
         covered = len(grounded[n]) + sum(n in r["peer_support"] for r in others)
-        complete = covered / total if total else 1.0
+        if not n_cl:
+            complete = None  # declined: completeness does not apply (the judge decides whether declining was right)
+        elif total:
+            complete = covered / total
+        else:
+            complete = 0.0  # it made claims but none of them (nor anyone else's) could be verified
         feats = {
             "faithfulness": faith,
+            "judge": verdict["feature"][n] if verdict else None,
             "completeness": complete,
             "cross_agreement": agree,
             "context_relevance": _rescale(float(np.mean(ctx_cos)), rcfg) if ctx_cos else 0.0,
             "answer_relevance": _rescale(ans_cos, rcfg),
         }
-        contrib = {f: rcfg["weights"][f] * feats[f] for f in FEATURES}
+        # features that do not apply to this question (None) are left out and the weights renormalised
+        used = sum(rcfg["weights"][f] for f in FEATURES if feats[f] is not None)
+        contrib = {f: (rcfg["weights"][f] * feats[f] / used if feats[f] is not None else None) for f in FEATURES}
         report["pipelines"][n] = {
             "answer": responses[n].get("answer", ""), "answer_clean": clean[n], "contexts": ctxs,
             "ctx_cos": [round(x, 3) for x in ctx_cos], "answer_cos": round(ans_cos, 3),
             "meta": responses[n].get("meta", {}), "claims": rows, "claim_method": method,
             "declined": method == "declined", "counts": counts, "n_claims": n_cl,
-            "features": {k: round(v, 3) for k, v in feats.items()},
-            "contrib": {k: round(v, 3) for k, v in contrib.items()},
-            "trust": round(sum(contrib.values()), 3), "hallucination": round(h, 3),
+            "features": {k: (round(v, 3) if v is not None else None) for k, v in feats.items()},
+            "contrib": {k: (round(v, 3) if v is not None else None) for k, v in contrib.items()},
+            "trust": round(sum(v for v in contrib.values() if v is not None), 3), "hallucination": round(h, 3),
         }
 
     ranking = sorted(names, key=lambda n: (-report["pipelines"][n]["trust"], report["pipelines"][n]["hallucination"]))
