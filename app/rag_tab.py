@@ -258,9 +258,9 @@ def render_rag(cfg: dict) -> None:
         st.markdown("#### 3 · Live answers")
         slots = dict(zip([e["name"] for e in live], st.columns(len(live))))
         state = {e["name"]: {"resp": None, "err": None} for e in live}
+        holders = {e["name"]: slots[e["name"]].empty() for e in live}  # one placeholder per pipeline, redrawn in place
         for e in live:
-            _live_card(slots[e["name"]].empty(), e["name"], e["color"], state)
-        holders = {e["name"]: slots[e["name"]].empty() for e in live}
+            _live_card(holders[e["name"]], e["name"], e["color"], state)
 
         def on_response(name, resp, err):
             state[name]["resp"], state[name]["err"] = resp, err
