@@ -113,6 +113,33 @@ h1, h2, h3, h4 { letter-spacing: -0.01em; }
 .rg-seg { color:#fff; font-size:.8rem; font-weight:600; display:flex; align-items:center; justify-content:center;
           border-right:2px solid #fff; }
 .rg-bval { width:60px; font-size:1.3rem; font-weight:700; text-align:right; }
+.rg-eyebrow { text-transform:uppercase; letter-spacing:.08em; font-size:.75rem; color:#93c5fd; font-weight:600; margin-bottom:6px; }
+.rg-step { font-size:1.25rem; font-weight:700; margin:22px 0 8px 0; color:#0f172a; }
+.rg-vendor { background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:14px 18px; line-height:1.55;
+             box-shadow:0 1px 3px rgba(16,24,40,.06); min-height:150px; }
+.rg-vtop { display:flex; justify-content:space-between; align-items:center; }
+.rg-vlabel { font-size:.72rem; font-weight:700; letter-spacing:.08em; text-transform:uppercase; color:#64748b; }
+.rg-vname { font-size:1.3rem; font-weight:700; margin:2px 0 2px 0; color:#0f172a; }
+.rg-open { font-size:.85rem; font-weight:600; text-decoration:none; }
+.rg-banner { border-radius:12px; padding:14px 20px; font-size:1.15rem; font-weight:600; margin:6px 0 14px 0;
+             background:#f1f5f9; color:#0f172a; border:1px solid #e2e8f0; }
+.rg-banner.good { background:#f0fdf4; border-color:#bbf7d0; color:#14532d; }
+.rg-banner.warn { background:#fffbeb; border-color:#fde68a; color:#78350f; }
+.rg-score { background:#fff; border:1px solid #e5e7eb; border-radius:14px; padding:16px 20px; box-shadow:0 1px 3px rgba(16,24,40,.06); }
+.rg-rankb { background:#0f172a; color:#fff; border-radius:999px; padding:1px 10px; font-weight:700; font-size:.85rem; }
+.rg-kpis { display:flex; gap:28px; margin:8px 0 8px 0; }
+.rg-meter { height:8px; background:#f1f5f9; border-radius:999px; overflow:hidden; flex:1; }
+.rg-meter div { height:100%; border-radius:999px; }
+.rg-frow { display:flex; align-items:center; gap:10px; font-size:.83rem; color:#334155; margin:5px 0; }
+.rg-frow span { width:190px; }
+.rg-frow b { width:34px; text-align:right; }
+.rg-answer { background:#f8fafc; border:1px solid #e2e8f0; border-radius:10px; padding:12px 14px; line-height:1.55;
+             margin-bottom:10px; font-size:.95rem; }
+.rg-claim summary { cursor:pointer; list-style:none; }
+.rg-claim summary::-webkit-details-marker { display:none; }
+.rg-claim[open] { box-shadow:0 1px 4px rgba(0,0,0,.08); }
+.rg-gold { background:#eff6ff; border:1px solid #bfdbfe; border-radius:12px; padding:12px 18px; margin:14px 0 4px 0; line-height:1.5; }
+.rg-ktile { flex:1; min-width:200px; background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:14px 18px; }
 </style>
 """,
     unsafe_allow_html=True,
@@ -145,7 +172,7 @@ st.markdown('<div class="cc-bar"><div class="cc-brand">Cross<span>Check</span></
             '<div class="cc-tagline">Reference-free answer ranking and hallucination detection across LLMs and RAG pipelines</div></div>',
             unsafe_allow_html=True)
 
-tab_rag, tab_play, tab_results = st.tabs(["Compare RAG pipelines", "Compare LLMs", "Results so far"])
+tab_rag, tab_play, tab_results = st.tabs(["Evaluate RAG vendors", "Compare LLMs", "Results so far"])
 
 with tab_rag:
     render_rag(cfg)
@@ -388,9 +415,24 @@ def render_results() -> None:
     report = ROOT / "results" / "PILOT_REPORT.md"
     updated = time.strftime("%d %b %Y", time.localtime(report.stat().st_mtime)) if report.exists() else "n/a"
 
-    st.header("Pilot results")
+    st.markdown("#### Picking the right answer across LLMs")
     st.markdown(f'<div style="color:{MUTED}">{n_total} questions · {len(cfg["models"])} models · last updated {updated}</div>',
                 unsafe_allow_html=True)
+
+    preds_t = ROOT / "results" / "runs" / run_id / "predictions.parquet"
+    if preds_t.exists():
+        pt = pd.read_parquet(preds_t)
+        pt["ok"] = [json.loads(c)[m] for c, m in zip(pt.correct, pt.crosscheck)]
+        hi_t, lo_t = pt[~pt.abstain], pt[pt.abstain]
+        cc_t = main[main.method.str.startswith("CrossCheck (unsupervised")].iloc[0]
+        bs_t = main[main.method.str.startswith("Best single")].iloc[0]
+        kt = [(f"{100 * cc_t.macro_acc:.1f}%", f"CrossCheck accuracy (best single model: {100 * bs_t.macro_acc:.1f}%)"),
+              (f"{100 * hi_t.ok.mean():.0f}% vs {100 * lo_t.ok.mean():.0f}%", "accuracy of high-trust vs low-trust answers"),
+              (f"{det.auroc_trust_score.min():.2f}–{det.auroc_trust_score.max():.2f}", "AUROC of the trust score across datasets"),
+              (f"{n_total}", f"questions from {len(datasets)} benchmarks, {len(cfg['models'])} models")]
+        st.markdown('<div class="rg-tiles">' + "".join(
+            f'<div class="rg-ktile"><div class="rg-big">{v}</div><div class="rg-muted">{t}</div></div>' for v, t in kt)
+            + "</div>", unsafe_allow_html=True)
 
     st.subheader("Setup")
     parts = [f"{int(det.loc[d, 'n_questions'])} from {DATASET_NAMES.get(d, d)} ({DATASET_DESC.get(d, '')})" for d in datasets]
@@ -461,82 +503,83 @@ def render_results() -> None:
             f"AUROC was {det.auroc_trust_score.min():.2f}–{det.auroc_trust_score.max():.2f} across the three sets. "
             "The score is not calibrated yet, so it should be read as a ranking, not a probability.")
 
-    # Table 2: abstention
-    st.subheader("Abstaining on low-trust questions")
-    t2 = pd.DataFrame([{
-        "Dataset": DATASET_NAMES.get(r.dataset, r.dataset),
-        "Accuracy, answering all": f"{100 * r.crosscheck_acc:.1f}",
-        "Questions answered": f"{100 * r.coverage_at_tau:.0f}%",
-        "Accuracy on answered": f"{100 * r.acc_when_answering:.1f}",
-    } for r in details.itertuples()]).set_index("Dataset")
-    st.table(t2)
-    caption(f"Table 2. Effect of withholding answers whose trust score is below τ = {cfg['scoring']['tau']}.")
+    with st.expander("More results: abstention, individual models, error correlation"):
+        # Table 2: abstention
+        st.markdown("**Abstaining on low-trust questions**")
+        t2 = pd.DataFrame([{
+            "Dataset": DATASET_NAMES.get(r.dataset, r.dataset),
+            "Accuracy, answering all": f"{100 * r.crosscheck_acc:.1f}",
+            "Questions answered": f"{100 * r.coverage_at_tau:.0f}%",
+            "Accuracy on answered": f"{100 * r.acc_when_answering:.1f}",
+        } for r in details.itertuples()]).set_index("Dataset")
+        st.table(t2)
+        caption(f"Table 2. Effect of withholding answers whose trust score is below τ = {cfg['scoring']['tau']}.")
 
-    # Table 3: per model
-    st.subheader("Individual models")
-    rows = []
-    for m in per_model[per_model.dataset == "all"].sort_values("accuracy", ascending=False).itertuples():
-        row = {"Model": m.label.replace(" (sub)", "")}
-        for d in datasets:
-            v = per_model[(per_model.model == m.model) & (per_model.dataset == d)].accuracy.iloc[0]
-            row[DATASET_NAMES.get(d, d)] = f"{100 * v:.1f}"
-        row["Overall"] = f"{100 * m.accuracy:.1f} [{100 * m.acc_lo:.0f}–{100 * m.acc_hi:.0f}]"
-        row["Only one right"] = m.unique_saves
-        row["Confidently wrong"] = f"{m.confident_wrong}/{m.n_wrong}"
-        rows.append(row)
-    st.table(pd.DataFrame(rows).set_index("Model"))
-    caption("Table 3. Accuracy of each model's main answer, with 95% bootstrap interval. \"Only one right\": questions "
-            "where no other model was correct. \"Confidently wrong\": wrong answers the model repeated in at least 80% "
-            "of its own samples.")
+        # Table 3: per model
+        st.markdown("**Individual models**")
+        rows = []
+        for m in per_model[per_model.dataset == "all"].sort_values("accuracy", ascending=False).itertuples():
+            row = {"Model": m.label.replace(" (sub)", "")}
+            for d in datasets:
+                v = per_model[(per_model.model == m.model) & (per_model.dataset == d)].accuracy.iloc[0]
+                row[DATASET_NAMES.get(d, d)] = f"{100 * v:.1f}"
+            row["Overall"] = f"{100 * m.accuracy:.1f} [{100 * m.acc_lo:.0f}–{100 * m.acc_hi:.0f}]"
+            row["Only one right"] = m.unique_saves
+            row["Confidently wrong"] = f"{m.confident_wrong}/{m.n_wrong}"
+            rows.append(row)
+        st.table(pd.DataFrame(rows).set_index("Model"))
+        caption("Table 3. Accuracy of each model's main answer, with 95% bootstrap interval. \"Only one right\": questions "
+                "where no other model was correct. \"Confidently wrong\": wrong answers the model repeated in at least 80% "
+                "of its own samples.")
 
-    # Figure 2: error correlation
-    labels_path = ROOT / "data" / "labels" / f"{run_id}_labels.parquet"
-    if labels_path.exists():
-        from crosscheck.signals.correlation import failure_phi
+        # Figure 2: error correlation
+        labels_path = ROOT / "data" / "labels" / f"{run_id}_labels.parquet"
+        if labels_path.exists():
+            from crosscheck.signals.correlation import failure_phi
 
-        lab = pd.read_parquet(labels_path).dropna(subset=["correct"])
-        wide = lab.pivot_table(index="qid", columns="model", values="correct").dropna()
-        phi = failure_phi({m: wide[m].astype(int).tolist() for m in wide.columns})
-        short = {m: labels.get(m, m).replace(" (sub)", "") for m in wide.columns}
-        cells = [{"a": short[i], "b": short[j], "phi": phi[i][j]} for i in wide.columns for j in wide.columns if i != j]
-        st.subheader("Do the models fail on the same questions?")
-        heat = alt.Chart(pd.DataFrame(cells)).encode(
-            x=alt.X("a:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=140)),
-            y=alt.Y("b:N", title=None, axis=alt.Axis(labelLimit=160)))
-        rect = heat.mark_rect().encode(color=alt.Color("phi:Q", scale=alt.Scale(scheme="greys", domain=[0, 1]),
-                                                       legend=alt.Legend(title="φ")))
-        txt = heat.mark_text().encode(text=alt.Text("phi:Q", format=".2f"),
-                                      color=alt.condition(alt.datum.phi > 0.5, alt.value("white"), alt.value("black")))
-        st.altair_chart((rect + txt).properties(height=260), use_container_width=True)
-        top = max(((i, j) for i in wide.columns for j in wide.columns if i < j), key=lambda p: phi[p[0]][p[1]])
-        low = min(((i, j) for i in wide.columns for j in wide.columns if i < j), key=lambda p: phi[p[0]][p[1]])
-        caption(f"Figure 2. Correlation (φ) between the models' errors over {len(wide)} questions. Higher means the two "
-                "models tend to get the same questions wrong.")
-        st.markdown(
-            f"Errors are clearly correlated. The strongest pair is {short[top[0]]} and {short[top[1]]} "
-            f"(φ = {phi[top[0]][top[1]]:.2f})"
-            + (", which come from the same model family" if cfg["models"].get(top[0], {}).get("family")
-               and cfg["models"][top[0]].get("family") == cfg["models"].get(top[1], {}).get("family") else "")
-            + f"; the weakest is {short[low[0]]} and "
-            f"{short[low[1]]} (φ = {phi[low[0]][low[1]]:.2f}). When two correlated models agree, their agreement is "
-            "weaker evidence than agreement between independent ones. The current scorer treats every model as "
-            "independent (φ = 0).")
+            lab = pd.read_parquet(labels_path).dropna(subset=["correct"])
+            wide = lab.pivot_table(index="qid", columns="model", values="correct").dropna()
+            phi = failure_phi({m: wide[m].astype(int).tolist() for m in wide.columns})
+            short = {m: labels.get(m, m).replace(" (sub)", "") for m in wide.columns}
+            cells = [{"a": short[i], "b": short[j], "phi": phi[i][j]} for i in wide.columns for j in wide.columns if i != j]
+            st.markdown("**Do the models fail on the same questions?**")
+            heat = alt.Chart(pd.DataFrame(cells)).encode(
+                x=alt.X("a:N", title=None, axis=alt.Axis(labelAngle=0, labelLimit=140)),
+                y=alt.Y("b:N", title=None, axis=alt.Axis(labelLimit=160)))
+            rect = heat.mark_rect().encode(color=alt.Color("phi:Q", scale=alt.Scale(scheme="greys", domain=[0, 1]),
+                                                           legend=alt.Legend(title="φ")))
+            txt = heat.mark_text().encode(text=alt.Text("phi:Q", format=".2f"),
+                                          color=alt.condition(alt.datum.phi > 0.5, alt.value("white"), alt.value("black")))
+            st.altair_chart((rect + txt).properties(height=260), use_container_width=True)
+            top = max(((i, j) for i in wide.columns for j in wide.columns if i < j), key=lambda p: phi[p[0]][p[1]])
+            low = min(((i, j) for i in wide.columns for j in wide.columns if i < j), key=lambda p: phi[p[0]][p[1]])
+            caption(f"Figure 2. Correlation (φ) between the models' errors over {len(wide)} questions. Higher means the two "
+                    "models tend to get the same questions wrong.")
+            st.markdown(
+                f"Errors are clearly correlated. The strongest pair is {short[top[0]]} and {short[top[1]]} "
+                f"(φ = {phi[top[0]][top[1]]:.2f})"
+                + (", which come from the same model family" if cfg["models"].get(top[0], {}).get("family")
+                   and cfg["models"][top[0]].get("family") == cfg["models"].get(top[1], {}).get("family") else "")
+                + f"; the weakest is {short[low[0]]} and "
+                f"{short[low[1]]} (φ = {phi[low[0]][low[1]]:.2f}). When two correlated models agree, their agreement is "
+                "weaker evidence than agreement between independent ones. The current scorer treats every model as "
+                "independent (φ = 0).")
 
-    st.subheader("Limitations and next steps")
-    tq = det.loc["truthfulqa"] if "truthfulqa" in det.index else None
-    items = [
-        "Small sample: 30 questions per dataset, so intervals are wide.",
-        "The model pool is limited to what the free API offered, including two models from the same family. "
-        "The planned pool has five models from different families.",
-        "The LLM grader is also one of the four models. A hand-checked sample of labels is still to be done.",
-    ]
-    if tq is not None:
-        items.append(f"On TruthfulQA, {100 * tq.share_3plus_agree_on_wrong:.0f}% of questions had three or more models "
-                     "agreeing on the same wrong answer, which plain agreement cannot catch. The next version weights "
-                     "agreement by the error correlation in Figure 2.")
-    items.append("Calibrate the trust score on a held-out split so it reads as a probability of being correct.")
-    for it in items:
-        st.markdown(f"- {it}")
+    with st.expander("Limitations and next steps"):
+        tq = det.loc["truthfulqa"] if "truthfulqa" in det.index else None
+        items = [
+            "Small sample: 30 questions per dataset, so intervals are wide.",
+            "The model pool is limited to what the free API offered, including two models from the same family. "
+            "The planned pool has five models from different families.",
+            "The LLM grader is also one of the four models. A hand-checked sample of labels is still to be done.",
+        ]
+        if tq is not None:
+            items.append(f"On TruthfulQA, {100 * tq.share_3plus_agree_on_wrong:.0f}% of questions had three or more models "
+                         "agreeing on the same wrong answer, which plain agreement cannot catch. The next version weights "
+                         "agreement by the error correlation in Figure 2.")
+        items.append("Calibrate the trust score on a held-out split so it reads as a probability of being correct.")
+        for it in items:
+            st.markdown(f"- {it}")
 
     with st.expander("Full report (all methods, intervals and per-dataset details)"):
         if report.exists():
@@ -544,6 +587,8 @@ def render_results() -> None:
 
 
 with tab_results:
-    render_rag_results()
-    st.divider()
-    render_results()
+    sub_rag, sub_llm = st.tabs(["RAG vendor evaluation", "LLM pilot (90 questions)"])
+    with sub_rag:
+        render_rag_results()
+    with sub_llm:
+        render_results()

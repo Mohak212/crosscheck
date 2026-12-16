@@ -1,0 +1,16 @@
+{
+ "n_questions": 13,
+ "accuracy": {
+  "QuickAnswer RAG": 0.38461538461538464,
+  "RegBot Pro": 1.0
+ },
+ "decisive_questions": 8,
+ "crosscheck_picked_correct": 4,
+ "clear_correct": 3,
+ "close_calls": 2,
+ "clear_wrong": 3,
+ "auroc_trust_vs_correct": 0.5972222222222222,
+ "auroc_low_halluc_vs_correct": 0.673611111111111,
+ "mean_halluc_correct": 0.2546111111111111,
+ "mean_halluc_wrong": 0.495875
+}

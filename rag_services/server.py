@@ -33,9 +33,11 @@ from crosscheck.generation.backends import APIBackend
 
 PROMPTS = {
     "strict": (
-        "You are a regulatory compliance assistant for Indian financial regulations. Answer ONLY from the "
-        "provided context. If the context does not contain the answer, say so plainly. Cite source labels "
-        "like [S1]. Be concise: at most 5 sentences."
+        "You are a regulatory compliance assistant for an Indian bank. Answer using ONLY the provided context "
+        "passages. State the specific rule, threshold, date, entity or circular involved, and cite the source "
+        "label after each statement, like [S1]. If the context covers the question only partly, answer the part "
+        "it covers and say briefly what is not covered. If it does not cover the question at all, say so in one "
+        "sentence. Write plain prose, at most 6 sentences, no tables."
     ),
     "permissive": (
         "You are a helpful assistant for questions about Indian banking and securities rules. Use the context "
@@ -46,6 +48,36 @@ PROMPTS = {
 
 class Q(BaseModel):
     question: str
+
+
+TOPICS = {
+    "PSL2": "Priority sector lending: targets and classification", "psl": "Priority sector lending (master)",
+    "govtstock": "Auction of 7.88% Government Stock 2030", "Cyber": "Cyber security framework in banks",
+    "auction_govt_stock": "Auction of Government Stock", "CRILC": "CRILC reporting by urban co-operative banks",
+    "LFAR": "Long Form Audit Report (LFAR) formats", "SGB": "Sovereign Gold Bonds",
+    "GeoTagging": "Geo-tagging of payment system touch points", "CC0_NBFC'S": "Chief Compliance Officer for NBFCs",
+    "SEBISriLanka": "SEBI–Sri Lanka cooperation", "NPCI": "NPCI", "NBFC's": "NBFC regulation",
+    "CIC's": "Core Investment Companies", "D-SIBs": "Domestic Systemically Important Banks (D-SIBs)",
+    "Withdraw_circulars": "Withdrawal of circulars", "Unauthorized_foriegn_exchange": "Unauthorised forex platforms",
+    "UnauthroizedForeignExchange": "Unauthorised forex platforms: Alert List",
+    "International_trade_INR": "International trade settlement in INR", "Remittance_Limit": "Remittance limits",
+    "IFSC": "IFSC", "OverseasInvestment": "Overseas investment", "DigitalPayment": "Digital payments",
+    "FEMA": "FEMA", "SBLC": "Standby letters of credit", " FPI": "Foreign portfolio investment",
+    "FDI": "Foreign direct investment", "Digital_Payment_Security": "Digital payment security controls",
+    "Credit_Debit_Card": "Credit and debit cards: issuance and conduct", "LRS": "Liberalised Remittance Scheme",
+    "PPI's": "Prepaid payment instruments (PPIs)", "P2P_Lending": "Peer-to-peer lending platforms",
+    "Financial_Statements": "Financial statements: presentation and disclosures", "kyc": "Know Your Customer (KYC)",
+}
+
+
+def _doc_title(filename: str) -> str:
+    base = filename.replace(".pdf", "").replace(".json", "")
+    import re as _re
+
+    m = _re.match(r"RBI_(?:master[-_])?circular_\d{4}_\d{2}_\d{2}_(.+)$", base)
+    if m:
+        return TOPICS.get(m.group(1), m.group(1).replace("_", " "))
+    return base
 
 
 def load_pipeline_cfg(key: str) -> dict:
@@ -82,6 +114,18 @@ def build_app(key: str) -> FastAPI:
         for k, v in fields.items():
             page = page.replace(k, _html.escape(v))
         return page
+
+    @app.get("/documents")
+    def documents() -> list[dict]:
+        """The documents in this pipeline's knowledge base (one row per source file)."""
+        seen: dict[str, dict] = {}
+        for c in frag.load_chunks(None):
+            m = c.metadata
+            fn = m.get("filename") or m.get("source") or c.chunk_id
+            if fn not in seen:
+                seen[fn] = {"domain": m.get("domain", ""), "title": _doc_title(fn),
+                            "ref": m.get("circular_number", ""), "date": m.get("date", "")}
+        return sorted(seen.values(), key=lambda d: (d["domain"], str(d["date"]), d["title"]))
 
     @app.get("/info")
     def info() -> dict:

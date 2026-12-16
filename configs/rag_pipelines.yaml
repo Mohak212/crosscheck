@@ -7,13 +7,13 @@ financialrag_dir: ../rag_regulatory_merged/FinancialRag
 pipelines:
   A:
     name: "RegBot Pro"
-    description: "Hybrid retrieval (BM25 + dense), top-5 passages, strict grounded prompt"
+    description: "Hybrid retrieval (BM25 + dense), top-6 passages, grounded prompt with citations"
     retriever: hybrid
-    top_k: 5
+    top_k: 6
     max_chars_per_chunk: 1500
     prompt: strict
     model: gpt_oss_120b
-    max_tokens: 400
+    max_tokens: 500
     port: 8101
   B:
     name: "QuickAnswer RAG"
