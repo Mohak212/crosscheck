@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>__NAME__</title>
+<style>
+  body { font-family: Inter, system-ui, sans-serif; margin: 0; background: #f8fafc; color: #0f172a; }
+  header { background: __COLOR__; color: #fff; padding: 18px 28px; }
+  header h1 { margin: 0; font-size: 1.5rem; } header p { margin: 4px 0 0; opacity: .85; font-size: .95rem; }
+  main { max-width: 860px; margin: 24px auto; padding: 0 20px; }
+  .chips span { display: inline-block; background: #e2e8f0; border-radius: 6px; padding: 2px 9px; margin: 0 6px 6px 0; font-size: .8rem; }
+  textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 12px; border: 1px solid #cbd5e1; border-radius: 10px; min-height: 70px; }
+  button { margin-top: 10px; background: __COLOR__; color: #fff; border: 0; border-radius: 8px; padding: 10px 22px; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: wait; }
+  .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 20px; margin-top: 18px; white-space: pre-wrap; line-height: 1.55; }
+  .src { font-size: .85rem; color: #334155; border-left: 3px solid __COLOR__; padding: 6px 10px; margin: 8px 0; background: #fff; }
+  .muted { color: #64748b; font-size: .85rem; }
+</style></head>
+<body>
+<header><h1>__NAME__</h1><p>__DESC__</p></header>
+<main>
+  <div class="chips"><span>retriever: __RETRIEVER__</span><span>top-k: __TOPK__</span><span>generator: __MODEL__</span><span>corpus: RBI + SEBI circulars</span></div>
+  <p class="muted">Ask a question about Indian banking and securities regulations.</p>
+  <textarea id="q" placeholder="e.g. What is CRILC and which lenders must report to it?"></textarea>
+  <button id="go">Ask</button>
+  <div id="out"></div>
+</main>
+<script>
+const go = document.getElementById('go'), out = document.getElementById('out');
+function esc(s) { return (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+go.onclick = async () => {
+  const q = document.getElementById('q').value.trim(); if (!q) return;
+  go.disabled = true; out.innerHTML = '<p class="muted">Retrieving passages and generating…</p>';
+  try {
+    const r = await fetch('/query', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({question: q})});
+    const d = await r.json();
+    let html = '<div class="card">' + esc(d.answer) + '</div><p class="muted">' + d.contexts.length + ' passages · ' + d.meta.latency_s + 's</p>';
+    for (const c of d.contexts) html += '<div class="src"><b>[' + esc(c.id) + ']</b> ' + esc(c.source) + '<br>' + esc(c.text.slice(0, 300)) + '…</div>';
+    out.innerHTML = html;
+  } catch (e) { out.innerHTML = '<p style="color:#b91c1c">' + esc(String(e)) + '</p>'; }
+  go.disabled = false;
+};
+</script>
+</body></html>

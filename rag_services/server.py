@@ -13,6 +13,7 @@ Contract (any business RAG can be plugged into CrossCheck if it speaks this):
 from __future__ import annotations
 
 import argparse
+import html as _html
 import os
 import sys
 import time
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import yaml
 from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +71,17 @@ def build_app(key: str) -> FastAPI:
     @app.on_event("startup")
     def _warm() -> None:
         frag.warm_up_caches()
+
+    @app.get("/", response_class=HTMLResponse)
+    def home() -> str:
+        """A small chat page, so each pipeline can also be used on its own like a product."""
+        page = (ROOT / "rag_services" / "page.html").read_text(encoding="utf-8")
+        fields = {"__NAME__": pcfg["name"], "__DESC__": pcfg["description"], "__RETRIEVER__": pcfg["retriever"],
+                  "__TOPK__": str(pcfg["top_k"]), "__MODEL__": backend.label,
+                  "__COLOR__": "#1d4ed8" if key == "A" else "#c2410c"}
+        for k, v in fields.items():
+            page = page.replace(k, _html.escape(v))
+        return page
 
     @app.get("/info")
     def info() -> dict:
