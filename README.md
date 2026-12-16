@@ -15,6 +15,30 @@ against the other models: green (supported), red (contradicted) or yellow (unver
 > diversity weighting from real phi (phi = 0 for now), the full baselines, ablations and deployment.
 > See [SPEC.md](SPEC.md) for the full plan.
 
+### RAG mode: rank RAG pipelines and measure their hallucinations
+
+The same idea applied to retrieval-augmented generation. Two RAG pipelines built for the **same business**
+answer the same question; CrossCheck ranks them and scores how much of each answer is hallucinated, without
+reference answers and without looking inside the pipelines. Each pipeline is a black box behind an HTTP
+endpoint (`GET /info`, `POST /query` returning the answer **and the passages it retrieved**).
+
+| Ranking feature (0-1) | Weight | How it is measured |
+|---|---|---|
+| Faithfulness to own sources | 0.45 | share of the answer's claims entailed by one of its own retrieved passages (NLI) |
+| Agreement with other pipeline | 0.25 | share of its claims the other pipeline's answer also entails, minus contradictions (NLI) |
+| Retrieval relevance | 0.15 | bge cosine between the question and its retrieved passages, rescaled |
+| Answer relevance | 0.15 | bge cosine between the question and the answer, rescaled |
+
+Claims are labelled **grounded** (in its own sources), **not in sources** (another pipeline says the same),
+**contradicted**, or **unsupported**; hallucination rate h = (contradicted + unsupported + 0.5·not-in-sources) / claims.
+Weights are fixed in `configs/default.yaml` (`rag:` block). Code: `src/crosscheck/rag/evaluate.py`,
+UI: `app/rag_tab.py`, demo pipelines: `rag_services/server.py` + `configs/rag_pipelines.yaml`.
+
+The two demo pipelines are built on our RBI/SEBI regulatory RAG
+([rag-regulatory-intelligence](https://github.com/Mohak212/rag-regulatory-intelligence), `FinancialRag/`):
+**RegBot Pro** (hybrid BM25 + dense retrieval, top-5, strict grounded prompt, GPT-OSS 120B) and
+**QuickAnswer RAG** (dense-only, top-2 short passages, permissive prompt, ALLaM 7B).
+
 ## Quick start (teammates)
 
 ```bash
@@ -23,6 +47,15 @@ cd crosscheck
 pip install -e ".[dev]"
 copy .env.example .env      # then paste your own free Groq key (console.groq.com/keys) after GROQ_API_KEY=
 run_app.bat                 # or: streamlit run app/ui.py   → open http://localhost:8501
+```
+
+For the RAG tab, clone the regulatory RAG next to this repo so the folders sit side by side
+(`Codex/crosscheck` and `Codex/rag_regulatory_merged`), or set `FINANCIALRAG_DIR` to its `FinancialRag` folder, then:
+
+```bash
+git clone https://github.com/Mohak212/rag-regulatory-intelligence.git ../rag_regulatory_merged
+run_rags.bat                       # starts RegBot Pro on :8101 and QuickAnswer RAG on :8102
+python scripts/rag_benchmark.py    # optional: 15-question comparison → results/tables/rag_benchmark.csv
 ```
 
 The repo includes the pilot's model answers, grades and the response cache (`data/`), so the five preset

@@ -1,0 +1,27 @@
+# Two RAG pipelines built for the SAME business (an Indian regulatory-compliance helpdesk over
+# RBI / SEBI circulars). They share the document store but differ in retriever, context budget,
+# prompt and generator, the way two vendors' RAG products would. CrossCheck treats each one as a
+# black box behind an HTTP endpoint: POST /query {"question"} -> {"answer", "contexts", "meta"}.
+financialrag_dir: ../rag_regulatory_merged/FinancialRag
+
+pipelines:
+  A:
+    name: "RegBot Pro"
+    description: "Hybrid retrieval (BM25 + dense), top-5 passages, strict grounded prompt"
+    retriever: hybrid
+    top_k: 5
+    max_chars_per_chunk: 1500
+    prompt: strict
+    model: gpt_oss_120b
+    max_tokens: 400
+    port: 8101
+  B:
+    name: "QuickAnswer RAG"
+    description: "Dense-only retrieval, top-2 short passages, permissive prompt, small 7B generator"
+    retriever: dense
+    top_k: 2
+    max_chars_per_chunk: 700
+    prompt: permissive
+    model: allam
+    max_tokens: 400
+    port: 8102

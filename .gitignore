@@ -14,3 +14,4 @@ data/cache/*.sqlite-shm
 # data/raw (sampled question ids), data/generations (all model answers), data/labels (grades) and
 # data/cache (every API / NLI call) ARE committed: they make the pilot reproducible without API calls
 # and make the demo presets answer instantly.
+data/rag_runs/

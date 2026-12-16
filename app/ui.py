@@ -18,7 +18,10 @@ sys.path.insert(0, str(ROOT / "src"))
 from crosscheck.config import load_config
 from crosscheck.pipeline import check
 
-st.set_page_config(page_title="CrossCheck Playground", page_icon="✅", layout="wide")
+sys.path.insert(0, str(ROOT / "app"))
+from rag_tab import render_rag, render_rag_results
+
+st.set_page_config(page_title="CrossCheck", page_icon="✅", layout="wide", initial_sidebar_state="collapsed")
 
 CLUSTER_COLORS = ["#2563eb", "#d97706", "#7c3aed", "#0891b2", "#db2777"]
 # label -> (solid colour, light tint, text, icon)
@@ -43,16 +46,73 @@ PRESETS = [
 st.markdown(
     """
 <style>
-html, body, [class*="css"] { font-size: 18px; }
-.cc-card { border: 1px solid #e5e7eb; border-radius: 12px; padding: 18px 22px; margin-bottom: 14px; background: #ffffff; color: #111827; }
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+html, body, [class*="css"], .stMarkdown, .stButton button, input, textarea { font-family: 'Inter', system-ui, sans-serif; }
+html, body { font-size: 17px; }
+.block-container { padding-top: 3.2rem; max-width: 1400px; }
+h1, h2, h3, h4 { letter-spacing: -0.01em; }
+.stTabs [data-baseweb="tab-list"] { gap: 6px; border-bottom: 1px solid #e5e7eb; }
+.stTabs [data-baseweb="tab"] { font-weight: 600; font-size: 1rem; padding: 10px 18px; }
+.stButton button { border-radius: 8px; font-weight: 500; }
+.stButton button[kind="primary"] { padding: 0.55rem 1.6rem; font-weight: 600; }
+/* top bar */
+.cc-bar { display:flex; align-items:baseline; justify-content:space-between; border-bottom:1px solid #e5e7eb;
+          padding: 4px 0 10px 0; margin-bottom: 6px; }
+.cc-brand { font-size: 1.55rem; font-weight: 700; color:#111827; }
+.cc-brand span { color:#dc2626; }
+.cc-tagline { color:#6b7280; font-size: .92rem; }
+/* LLM playground */
+.cc-card { border: 1px solid #e5e7eb; border-radius: 12px; padding: 18px 22px; margin-bottom: 14px; background: #ffffff;
+           color: #111827; box-shadow: 0 1px 2px rgba(16,24,40,.05); }
 .cc-top { border: 2px solid #111827; }
-.cc-answer { font-size: 1.35rem; line-height: 1.5; margin: 8px 0 4px 0; }
+.cc-answer { font-size: 1.3rem; line-height: 1.5; margin: 8px 0 4px 0; }
 .cc-badge { display: inline-block; padding: 4px 12px; border-radius: 999px; font-weight: 700; font-size: 1rem; color: white; }
 .cc-meta { color: #4b5563; font-size: 0.9rem; }
-.cc-claim { padding: 2px 6px; border-radius: 6px; margin-right: 4px; line-height: 2.1; cursor: help; }
 .cc-model { font-weight: 700; font-size: 1.05rem; }
 .cc-rank { display: inline-block; width: 1.8rem; height: 1.8rem; border-radius: 50%; background: #111827; color: white;
            text-align: center; line-height: 1.8rem; font-weight: 700; margin-right: 8px; }
+/* RAG comparison */
+.rg-hero { background: linear-gradient(135deg,#0f172a 0%,#1e293b 100%); color:#f8fafc; border-radius:14px;
+           padding: 22px 26px; margin: 8px 0 18px 0; }
+.rg-htitle { font-size: 1.6rem; font-weight: 700; }
+.rg-hsub { color:#cbd5e1; font-size: 1rem; margin-top: 6px; max-width: 900px; line-height:1.5; }
+.rg-muted { color:#6b7280; font-size:.88rem; }
+.rg-conn { background:#fff; border:1px solid #e5e7eb; border-radius:10px; padding:12px 14px; line-height:1.6;
+           box-shadow: 0 1px 2px rgba(16,24,40,.05); }
+.rg-dot { display:inline-block; width:10px; height:10px; border-radius:50%; background:#9ca3af; margin-right:6px; }
+.rg-dot.on { background:#16a34a; box-shadow:0 0 0 3px #dcfce7; }
+.rg-chips span { display:inline-block; background:#f3f4f6; border-radius:6px; padding:1px 8px; margin:4px 6px 0 0;
+                 font-size:.8rem; color:#374151; }
+.rg-card { background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:14px 18px; min-height:150px;
+           box-shadow: 0 1px 2px rgba(16,24,40,.05); }
+.rg-head { display:flex; justify-content:space-between; align-items:center; font-size:1.05rem; margin-bottom:8px; }
+.rg-chip { color:#fff; border-radius:999px; padding:2px 10px; font-size:.78rem; font-weight:600; }
+.rg-ans { white-space: pre-wrap; line-height:1.55; margin-bottom:6px; }
+.rg-err { color:#b91c1c; }
+.rg-verdict { border:1px solid #e5e7eb; border-radius:14px; padding:18px 22px; background:#fafafa; margin-bottom:14px; }
+.rg-vhead { font-size:1.3rem; font-weight:700; margin-bottom:12px; color:#111827; }
+.rg-tiles { display:flex; gap:16px; flex-wrap:wrap; }
+.rg-tile { flex:1; min-width:240px; background:#fff; border:1px solid #e5e7eb; border-radius:12px; padding:14px 18px; }
+.rg-rank { font-weight:700; color:#6b7280; }
+.rg-tname { font-size:1.15rem; font-weight:700; margin-bottom:6px; }
+.rg-big { font-size:2rem; font-weight:700; line-height:1.1; margin-top:6px; }
+.rg-fdef { font-size:.85rem; line-height:1.45; padding:6px 10px; color:#374151; }
+.rg-dhead { font-size:1.15rem; font-weight:700; padding:6px 12px; margin:6px 0 10px 0; }
+.rg-pill { display:inline-block; color:#fff; border-radius:999px; padding:1px 10px; font-size:.75rem; font-weight:600;
+           margin:6px 4px 0 0; }
+.rg-claim { border-radius:8px; padding:8px 12px; margin:6px 0; line-height:1.45; }
+.rg-tag { color:#fff; border-radius:5px; padding:1px 7px; font-size:.72rem; font-weight:700; margin-right:8px;
+          letter-spacing:.03em; }
+.rg-ev { font-size:.83rem; margin-top:4px; color:#374151; }
+.rg-bars { margin: 10px 0 16px 0; }
+.rg-legend span { display:inline-flex; align-items:center; margin-right:16px; font-size:.85rem; color:#374151; }
+.rg-legend i { display:inline-block; width:12px; height:12px; border-radius:3px; margin-right:6px; }
+.rg-brow { display:flex; align-items:center; gap:12px; margin-top:10px; }
+.rg-bname { width:190px; font-weight:700; padding-left:8px; }
+.rg-btrack { flex:1; display:flex; height:34px; background:#f3f4f6; border-radius:8px; overflow:hidden; }
+.rg-seg { color:#fff; font-size:.8rem; font-weight:600; display:flex; align-items:center; justify-content:center;
+          border-right:2px solid #fff; }
+.rg-bval { width:60px; font-size:1.3rem; font-weight:700; text-align:right; }
 </style>
 """,
     unsafe_allow_html=True,
@@ -69,8 +129,10 @@ def warm_models(cfg: dict) -> bool:
     """Load DeBERTa NLI + bge once per server, so the first question isn't slowed by model loading."""
     from crosscheck.cache import get_cache
     from crosscheck.grouping.cluster import equivalent_pairs
+    from crosscheck.grouping.nli import _load
 
     equivalent_pairs("warm-up", [("Paris", "The capital is Paris.")], "freeform", cfg, get_cache(cfg))
+    _load(cfg["rag"]["nli_model"])  # the smaller NLI model used in RAG mode
     return True
 
 
@@ -79,31 +141,36 @@ warm_models(cfg)
 model_keys = list(cfg["models"])
 labels = {k: cfg["models"][k]["label"] for k in model_keys}
 
-# ----------------------------------------------------------------- sidebar
-with st.sidebar:
-    st.header("Settings")
-    chosen = st.multiselect("Models", model_keys, default=model_keys, format_func=lambda k: labels[k])
-    k = st.slider("Samples per model (for self-consistency)", 1, 5, cfg["generation"]["k_samples"])
-    use_ext = st.toggle("Claim-level hallucination check", value=True)
-    style = st.selectbox("Answer style", ["freeform", "short", "math"],
-                         index=["freeform", "short", "math"].index(st.session_state.get("style", "freeform")),
-                         help="freeform: 1–2 sentences · short: a few words · math: step by step with a final number")
-    st.session_state["style"] = style
-    with st.expander("Which models are these?"):
+st.markdown('<div class="cc-bar"><div class="cc-brand">Cross<span>Check</span></div>'
+            '<div class="cc-tagline">Reference-free answer ranking and hallucination detection across LLMs and RAG pipelines</div></div>',
+            unsafe_allow_html=True)
+
+tab_rag, tab_play, tab_results = st.tabs(["Compare RAG pipelines", "Compare LLMs", "Results so far"])
+
+with tab_rag:
+    render_rag(cfg)
+
+# ----------------------------------------------------------------- LLM playground
+with tab_play:
+    st.markdown('<div class="rg-hero"><div class="rg-htitle">Compare LLMs</div>'
+                f'<div class="rg-hsub">Ask {len(model_keys)} different LLMs the same question, group their answers by '
+                'meaning, and pick the one the evidence supports. Claims the models dispute are flagged.</div></div>',
+                unsafe_allow_html=True)
+    with st.expander("Settings", expanded=False):
+        s1, s2, s3 = st.columns([2, 1, 1])
+        chosen = s1.multiselect("Models", model_keys, default=model_keys, format_func=lambda k: labels[k])
+        k = s2.slider("Samples per model (self-consistency)", 1, 5, cfg["generation"]["k_samples"])
+        style = s3.selectbox("Answer style", ["freeform", "short", "math"],
+                             index=["freeform", "short", "math"].index(st.session_state.get("style", "freeform")),
+                             help="freeform: 1-2 sentences · short: a few words · math: step by step with a final number")
+        st.session_state["style"] = style
+        use_ext = st.toggle("Claim-level hallucination check", value=True)
         for key in model_keys:
             m = cfg["models"][key]
-            st.markdown(f"**{m['label']}**: `{m['litellm']}`  \n"
-                        f"{m.get('family', '')}; stands in for: {m.get('substitute_for', 'n/a')}")
-        st.caption("(sub) = substitute: the free Groq account has no Llama / Mistral / Gemma / Phi models.")
-    st.caption(f"Abstain threshold τ = {cfg['scoring']['tau']}. Demo version: scores are uncalibrated, "
-               "phi = 0 (no diversity weighting yet), no token features.")
-
-tab_play, tab_results = st.tabs(["Playground", "Results so far"])
-
-# ----------------------------------------------------------------- playground
-with tab_play:
-    st.title("CrossCheck Playground")
-    st.write(f"Ask {len(model_keys)} different LLMs, group their answers by meaning, and pick the one the evidence supports.")
+            st.caption(f"**{m['label']}**: `{m['litellm']}` · {m.get('family', '')} · stands in for: "
+                       f"{m.get('substitute_for', 'n/a')}")
+        st.caption("(sub) = substitute: the free Groq account has no Llama / Mistral / Gemma / Phi models. "
+                   f"Abstain threshold τ = {cfg['scoring']['tau']}; scores uncalibrated, phi = 0, no token features.")
 
     cols = st.columns(len(PRESETS))
     for col, (name, q, s) in zip(cols, PRESETS):
@@ -477,4 +544,6 @@ def render_results() -> None:
 
 
 with tab_results:
+    render_rag_results()
+    st.divider()
     render_results()

@@ -106,3 +106,27 @@ judge:
 live:
   default_style: freeform
   max_question_chars: 500
+
+# --- RAG mode: rank RAG pipelines built for the same business, and score their hallucinations ---
+rag:
+  endpoints:
+    - {name: "RegBot Pro", url: "http://127.0.0.1:8101"}
+    - {name: "QuickAnswer RAG", url: "http://127.0.0.1:8102"}
+  timeout_s: 120
+  # DeBERTa-v3-base NLI cross-encoder (same architecture family as the pilot model, ~10x faster on CPU) so a comparison runs live.
+  nli_model: cross-encoder/nli-deberta-v3-base
+  evidence_windows_per_claim: 8     # NLI only against the passage windows most similar to the claim
+  window_chars: [400, 800]
+  nli_min_cosine: 0.4
+  max_claims: 6
+  entail_threshold: 0.5
+  contra_threshold: 0.5
+  # Trust score = weighted sum of these four features (all in [0, 1]); fixed up front, never tuned.
+  weights:
+    faithfulness: 0.45        # share of claims backed by the pipeline's OWN retrieved passages (NLI)
+    cross_agreement: 0.25     # share of claims the other pipeline(s) also state (NLI), minus contradictions
+    context_relevance: 0.15   # how on-topic the retrieved passages are (bge cosine, rescaled)
+    answer_relevance: 0.15    # how on-topic the answer is (bge cosine, rescaled)
+  cosine_floor: 0.40          # rescale cosine to [0,1]: (cos - floor) / (ceil - floor)
+  cosine_ceil: 0.85
+  close_call_margin: 0.05

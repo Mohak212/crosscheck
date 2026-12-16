@@ -9,15 +9,12 @@ import threading
 
 from ..cache import DiskCache
 
-_MODEL = None
-_TOKENIZER = None
-_LABELS: dict[int, str] = {}
+_MODELS: dict[str, tuple] = {}  # name -> (model, tokenizer, labels); RAG mode uses a smaller NLI model
 _LOCK = threading.Lock()
 
 
 def _load(name: str):
-    global _MODEL, _TOKENIZER, _LABELS
-    if _MODEL is None:
+    if name not in _MODELS:
         import os
 
         import torch
@@ -26,18 +23,19 @@ def _load(name: str):
             torch.set_num_threads(int(os.environ["CROSSCHECK_TORCH_THREADS"]))
         from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-        _TOKENIZER = AutoTokenizer.from_pretrained(name)
-        _MODEL = AutoModelForSequenceClassification.from_pretrained(name)
-        _MODEL.eval()
+        tok = AutoTokenizer.from_pretrained(name)
+        model = AutoModelForSequenceClassification.from_pretrained(name)
+        model.eval()
         if torch.cuda.is_available():
-            _MODEL.half().cuda()
-        _LABELS = {int(i): lab.lower() for i, lab in _MODEL.config.id2label.items()}
+            model.half().cuda()
+        _MODELS[name] = (model, tok, {int(i): lab.lower() for i, lab in model.config.id2label.items()})
+    return _MODELS[name]
 
 
 def _run(pairs: list[tuple[str, str]], name: str, batch_size: int) -> list[dict]:
     import torch
 
-    _load(name)
+    _MODEL, _TOKENIZER, _LABELS = _load(name)
     device = next(_MODEL.parameters()).device
     out = []
     for start in range(0, len(pairs), batch_size):
@@ -62,8 +60,9 @@ class NLIStats:
         self.computed = 0
 
 
-def nli_probs(pairs: list[tuple[str, str]], cfg: dict, cache: DiskCache, stats: NLIStats | None = None) -> list[dict]:
-    name = cfg["grouping"]["nli_model"]
+def nli_probs(pairs: list[tuple[str, str]], cfg: dict, cache: DiskCache, stats: NLIStats | None = None,
+              model_name: str | None = None) -> list[dict]:
+    name = model_name or cfg["grouping"]["nli_model"]
     results: list[dict | None] = []
     todo = []
     for i, (p, h) in enumerate(pairs):
